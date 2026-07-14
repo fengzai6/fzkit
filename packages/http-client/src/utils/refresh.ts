@@ -1,3 +1,8 @@
+/**
+ * 刷新判定与重试策略辅助。
+ *
+ * @internal
+ */
 import type { InternalAxiosRequestConfig } from "axios";
 import axios from "axios";
 import { DEFAULT_RETRY_DELAY_CAP } from "../constants";

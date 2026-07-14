@@ -1,5 +1,6 @@
 import type { AccessTokenResult } from "./types/token";
 
+/** @internal 冷却期内跳过刷新时的哨兵值，不对业务侧开放。 */
 export const REFRESH_SKIPPED = Symbol("REFRESH_SKIPPED");
 
 export class TokenRefreshManager {
@@ -11,6 +12,7 @@ export class TokenRefreshManager {
     this.cooldownMs = cooldownMs;
   }
 
+  /** @internal 供 createHttpClient 内部调用。 */
   async runRefresh(
     task: () => Promise<AccessTokenResult>,
   ): Promise<AccessTokenResult | typeof REFRESH_SKIPPED> {

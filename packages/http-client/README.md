@@ -22,7 +22,8 @@
 ```
 packages/http-client/
 ├── src/
-│   ├── index.ts                   # 工厂函数 createHttpClient，对外导出入口
+│   ├── index.ts                   # public API 导出入口
+│   ├── create-http-client.ts      # 工厂函数 createHttpClient
 │   ├── constants.ts               # 默认错误消息、默认缓冲时间
 │   ├── token-refresh-manager.ts   # 并发刷新控制
 │   ├── dedupe-manager.ts          # 请求合并管理

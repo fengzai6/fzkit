@@ -33,7 +33,7 @@ declare module 'axios' {
     /**
      * 请求级合并策略。
      * 仅可覆盖 enabled，不能修改 generateKey。
-     * 仅 http-factory 创建的实例生效。
+     * 仅 createHttpClient 创建的实例生效。
      */
     dedupePolicy?: RequestDedupePolicy;
   }
@@ -236,6 +236,8 @@ export interface HttpClientOptions<T extends AccessTokenResult = AccessTokenResu
 
 /**
  * 补齐默认值后的完整配置类型，仅供内部使用。
+ *
+ * @internal
  */
 type ResolvedHttpClientOptionKeys =
   | 'accessTokenHeaderName'
@@ -252,6 +254,7 @@ type ResolvedHttpClientOptionOverrides<T extends AccessTokenResult> = {
   [K in ResolvedHttpClientOptionKeys]-?: NonNullable<HttpClientOptions<T>[K]>;
 };
 
+/** @internal */
 export type ResolvedHttpClientOptions<T extends AccessTokenResult = AccessTokenResult> = Omit<
   HttpClientOptions<T>,
   ResolvedHttpClientOptionKeys

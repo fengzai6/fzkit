@@ -1,3 +1,8 @@
+/**
+ * token 格式化与归一化辅助。
+ *
+ * @internal
+ */
 import type { AccessTokenResult } from "../types/token";
 
 /**

@@ -1,3 +1,8 @@
+/**
+ * 错误归一化与 onError 调用辅助。
+ *
+ * @internal
+ */
 import type { ErrorContext } from "../types/common";
 
 /**

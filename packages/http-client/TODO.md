@@ -11,7 +11,7 @@
 - [x] 安装依赖并跑通 `yarn test`
 - [x] 跑通 `yarn build`（产出 `dist` ESM/CJS/d.ts）
 - [ ] 去掉全局 `declare module "axios"`，改为包内品牌类型（避免污染消费方 axios 类型）
-- [ ] 明确 public API 导出清单，隐藏内部工具（或标记 `@internal`）
+- [x] 明确 public API 导出清单，隐藏内部工具（或标记 `@internal`）
 - [ ] 重写 README 为开源包文档（安装、快速开始、API、FAQ）
 - [x] 补 LICENSE（MIT）
 - [ ] 配置 npm publish（`npm login` / GitHub Packages 二选一）

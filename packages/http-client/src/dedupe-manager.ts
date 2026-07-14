@@ -3,6 +3,8 @@ import type { AxiosRequestConfig } from "axios";
 /**
  * 请求合并管理器。
  * 仅合并仍在进行中的相同请求（in-flight coalesce）。
+ *
+ * @internal
  */
 export class DedupeManager {
   private pending = new Map<string, Promise<unknown>>();

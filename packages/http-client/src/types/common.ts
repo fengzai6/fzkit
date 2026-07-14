@@ -2,6 +2,8 @@ import type { AxiosResponse } from 'axios';
 
 /**
  * 请求内部状态（仅工厂内部使用，业务侧请勿写入）。
+ *
+ * @internal
  */
 export interface RequestRetryState {
   /** token 刷新重试标记 */

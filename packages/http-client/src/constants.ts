@@ -1,3 +1,8 @@
+/**
+ * 包内默认常量。
+ *
+ * @internal
+ */
 /** Default error messages */
 export const DEFAULT_MESSAGES = {
   refreshTokenExpired: "Refresh token is invalid or expired",

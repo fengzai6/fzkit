@@ -23,7 +23,7 @@
 
 ### 2. 包可发布
 
-- [ ] 清理 public API（只导出稳定入口）
+- [x] 清理 public API（只导出稳定入口）
 - [ ] 移除 axios 全局类型污染（`declare module "axios"`）
 - [ ] README 改成 npm 用户视角
 - [x] 增加 LICENSE（MIT）
