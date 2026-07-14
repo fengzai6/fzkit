@@ -25,7 +25,7 @@
 
 - [x] 清理 public API（只导出稳定入口）
 - [ ] 移除 axios 全局类型污染（`declare module "axios"`）
-- [ ] README 改成 npm 用户视角
+- [x] README 改成 npm 用户视角
 - [x] 增加 LICENSE（MIT）
 - [ ] 决定发布渠道：npm public 或 GitHub Packages
 - [ ] 发布 `@fzkit/http-client@0.1.0`

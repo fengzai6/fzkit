@@ -128,7 +128,7 @@ describe('createHttpClient / auth-refresh', () => {
       },
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken: createRefreshAccessToken(tokenStore),
-      shouldRefreshByResponseData: (response) => {
+      shouldRefreshByResponse: (response) => {
         const data = response.data as { code?: number };
         return data.code === 40101;
       },

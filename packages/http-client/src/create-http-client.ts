@@ -26,7 +26,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       }),
     skipRefreshUrls: [],
     refreshBufferMs: DEFAULT_REFRESH_BUFFER_MS,
-    shouldRefreshByResponseData: () => false,
+    shouldRefreshByResponse: () => false,
     ...options,
   };
 
@@ -237,7 +237,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       const config = response.config as InternalAxiosRequestConfig & RequestRetryState;
 
       if (
-        resolvedOptions.shouldRefreshByResponseData(response) &&
+        resolvedOptions.shouldRefreshByResponse(response) &&
         refreshEnabled &&
         !shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config)
       ) {

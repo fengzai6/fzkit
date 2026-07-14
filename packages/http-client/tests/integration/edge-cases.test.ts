@@ -52,7 +52,7 @@ describe("createHttpClient edge cases", () => {
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       skipRefreshUrls: ["/auth/login"],
-      shouldRefreshByResponseData: (response) => {
+      shouldRefreshByResponse: (response) => {
         const data = response.data as { code?: number };
         return data.code === 40101;
       },
@@ -119,7 +119,7 @@ describe("createHttpClient edge cases", () => {
       },
       getAccessToken: tokenStore.getAccessToken,
       onAuthFailure,
-      shouldRefreshByResponseData: () => true,
+      shouldRefreshByResponse: () => true,
     });
 
     queueResponse({
@@ -232,7 +232,7 @@ describe("createHttpClient edge cases", () => {
       getAccessToken: tokenStore.getAccessToken,
       onAuthFailure,
       refreshAccessToken,
-      shouldRefreshByResponseData: (response) => {
+      shouldRefreshByResponse: (response) => {
         const data = response.data as { code?: number };
         return data.code === 40101;
       },

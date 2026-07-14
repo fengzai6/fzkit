@@ -195,9 +195,9 @@ export interface HttpClientOptions<T extends AccessTokenResult = AccessTokenResu
   refreshManager?: TokenRefreshManager;
 
   /**
-   * 通过业务响应内容判断是否需要刷新 token。
+   * 通过业务响应判断是否需要刷新 token。
    */
-  shouldRefreshByResponseData?: (response: AxiosResponse<unknown>) => boolean;
+  shouldRefreshByResponse?: (response: AxiosResponse<unknown>) => boolean;
 
   // ---- Callbacks ----
 
@@ -248,7 +248,7 @@ type ResolvedHttpClientOptionKeys =
   | 'isRefreshFailure'
   | 'skipRefreshUrls'
   | 'refreshBufferMs'
-  | 'shouldRefreshByResponseData';
+  | 'shouldRefreshByResponse';
 
 type ResolvedHttpClientOptionOverrides<T extends AccessTokenResult> = {
   [K in ResolvedHttpClientOptionKeys]-?: NonNullable<HttpClientOptions<T>[K]>;
