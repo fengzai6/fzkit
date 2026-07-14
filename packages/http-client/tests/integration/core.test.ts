@@ -1,0 +1,140 @@
+import { describe, expect, it, vi } from "vitest";
+import "../test-utils/mock-axios";
+
+import { createHttpClient } from "../../src";
+import {
+  createRefreshAccessToken,
+  createTokenStore,
+  queueAxiosError,
+  queueCustomHandler,
+} from "../test-utils/mock-axios";
+
+describe('createHttpClient / core', () => {
+  it('会透传 axiosConfig 到客户端 defaults', () => {
+    const tokenStore = createTokenStore('old-access', 'old-refresh');
+
+    const http = createHttpClient({
+      axiosConfig: {
+        baseURL: '/api',
+        timeout: 20 * 1000,
+        withCredentials: true,
+        headers: {
+          'X-App': 'web',
+        },
+      },
+      getAccessToken: tokenStore.getAccessToken,
+    });
+
+    expect(http.defaults.baseURL).toBe('/api');
+    expect(http.defaults.timeout).toBe(20 * 1000);
+    expect(http.defaults.withCredentials).toBe(true);
+    expect(http.defaults.headers.common?.['X-App'] ?? http.defaults.headers['X-App']).toBe(
+      'web',
+    );
+  });
+
+  it('显式传入的鉴权 header 不会被 token 注入覆盖', async () => {
+    const tokenStore = createTokenStore('old-access', 'old-refresh');
+
+    const http = createHttpClient({
+      axiosConfig: {
+        baseURL: '/api',
+      },
+      getAccessToken: tokenStore.getAccessToken,
+      refreshAccessToken: createRefreshAccessToken(tokenStore),
+    });
+
+    let receivedAuthorization = '';
+
+    queueCustomHandler(async (config) => {
+      receivedAuthorization = config.headers?.Authorization;
+      return { status: 200, data: { ok: true }, config };
+    });
+
+    await http.get('/profile', {
+      headers: {
+        Authorization: 'Bearer explicit-token',
+      },
+    });
+
+    expect(receivedAuthorization).toBe('Bearer explicit-token');
+    expect(tokenStore.getAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('显式传入空 Authorization 不会被 token 注入覆盖', async () => {
+    const tokenStore = createTokenStore('old-access', 'old-refresh');
+
+    const http = createHttpClient({
+      axiosConfig: {
+        baseURL: '/api',
+      },
+      getAccessToken: tokenStore.getAccessToken,
+    });
+
+    let receivedAuthorization: unknown = 'unset';
+
+    queueCustomHandler(async (config) => {
+      receivedAuthorization = config.headers?.Authorization;
+      return { status: 200, data: { ok: true }, config };
+    });
+
+    await http.get('/profile', {
+      headers: {
+        Authorization: '',
+      },
+    });
+
+    expect(receivedAuthorization).toBe('');
+    expect(tokenStore.getAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('getAccessToken 为空时不会注入鉴权 header', async () => {
+    const getAccessToken = vi.fn(async () => '');
+
+    const http = createHttpClient({
+      axiosConfig: {
+        baseURL: '/api',
+      },
+      getAccessToken,
+    });
+
+    let receivedAuthorization: unknown;
+
+    queueCustomHandler(async (config) => {
+      receivedAuthorization = config.headers?.Authorization;
+      return { status: 200, data: { ok: true }, config };
+    });
+
+    const response = await http.get('/profile');
+
+    expect(response.data).toEqual({ ok: true });
+    expect(getAccessToken).toHaveBeenCalledTimes(1);
+    expect(receivedAuthorization).toBeUndefined();
+  });
+
+  it('非 401 的 axios 错误会透传原始错误', async () => {
+    const tokenStore = createTokenStore('old-access', 'old-refresh');
+
+    const http = createHttpClient({
+      axiosConfig: {
+        baseURL: '/api',
+      },
+      getAccessToken: tokenStore.getAccessToken,
+      refreshAccessToken: createRefreshAccessToken(tokenStore),
+    });
+
+    queueAxiosError({
+      message: 'Request failed',
+      status: 500,
+      data: { code: 50001, message: 'server error' },
+    });
+
+    await expect(http.get('/profile')).rejects.toMatchObject({
+      name: 'Error',
+      message: 'Request failed',
+    });
+
+    expect(tokenStore.clearAuth).not.toHaveBeenCalled();
+    expect(tokenStore.setAccessToken).not.toHaveBeenCalled();
+  });
+});

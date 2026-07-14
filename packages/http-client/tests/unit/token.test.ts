@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAccessToken, normalizeTokenResult } from "../src/utils/token";
+import { formatAccessToken, normalizeTokenResult } from "../../src/utils/token";
 
 describe("formatAccessToken", () => {
   it("标准前缀 → 前缀 + 空格 + token", () => {

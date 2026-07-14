@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import "./test-utils/mock-axios";
+import "../test-utils/mock-axios";
 
-import { createHttpClient } from "../src";
+import { createHttpClient } from "../../src";
 import {
   createRefreshAccessToken,
   createTokenStore,
@@ -9,7 +9,7 @@ import {
   queueCustomHandler,
   queueMatchedHandler,
   queueResponse,
-} from "./test-utils/mock-axios";
+} from "../test-utils/mock-axios";
 
 describe("createHttpClient edge cases", () => {
   it("命中 skipRefreshUrls 时，401 不会触发 refresh", async () => {

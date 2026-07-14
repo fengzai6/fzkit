@@ -15,6 +15,18 @@ vi.mock("axios", async () => {
   const actual = await vi.importActual<typeof import("axios")>("axios");
 
   class MockAxiosInstance {
+    public defaults: Record<string, any>;
+
+    constructor(config: Record<string, any> = {}) {
+      this.defaults = {
+        headers: {
+          common: {},
+          ...(config.headers ?? {}),
+        },
+        ...config,
+      };
+    }
+
     public interceptors = {
       request: {
         handlers: [] as Array<{
@@ -120,23 +132,23 @@ vi.mock("axios", async () => {
     }
   }
 
+  const create = vi.fn((config?: Record<string, any>) => new MockAxiosInstance(config));
+  const post = vi.fn((url: string, data?: any, config?: any) => {
+    const instance = new MockAxiosInstance();
+    return instance.post(url, data, config);
+  });
+
   return {
     ...actual,
-    post: vi.fn((url: string, data?: any, config?: any) => {
-      const instance = new MockAxiosInstance();
-      return instance.post(url, data, config);
-    }),
+    create,
+    post,
+    isAxiosError: actual.isAxiosError,
     default: {
       ...actual.default,
-      create: vi.fn(() => new MockAxiosInstance()),
-      post: vi.fn((url: string, data?: any, config?: any) => {
-        const instance = new MockAxiosInstance();
-        return instance.post(url, data, config);
-      }),
+      create,
+      post,
       isAxiosError: actual.default.isAxiosError,
     },
-    create: vi.fn(() => new MockAxiosInstance()),
-    isAxiosError: actual.isAxiosError,
   };
 });
 

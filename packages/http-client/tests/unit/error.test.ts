@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { normalizeError, invokeOnError } from "../src/utils/error";
+import { normalizeError, invokeOnError } from "../../src/utils/error";
 
 describe("normalizeError", () => {
   it("Error 实例直接返回", () => {
@@ -39,11 +39,19 @@ describe("invokeOnError", () => {
     expect(result).toBe(baseError);
   });
 
-  it("onError 返回 void → 返回原 error", async () => {
-    const onError = vi.fn(() => {});
-    const result = await invokeOnError(baseError, { type: "request" }, onError);
-    expect(result).toBe(baseError);
-    expect(onError).toHaveBeenCalledWith(baseError, { type: "request" });
+  it("onError 返回 void/undefined → 返回原 error，并透传 context", async () => {
+    const onVoid = vi.fn(() => {});
+    const onUndefined = vi.fn(() => undefined);
+
+    await expect(
+      invokeOnError(baseError, { type: "request" }, onVoid),
+    ).resolves.toBe(baseError);
+    expect(onVoid).toHaveBeenCalledWith(baseError, { type: "request" });
+
+    await expect(
+      invokeOnError(baseError, { type: "refresh" }, onUndefined),
+    ).resolves.toBe(baseError);
+    expect(onUndefined).toHaveBeenCalledWith(baseError, { type: "refresh" });
   });
 
   it("onError 返回新 Error → 替换原 error", async () => {
@@ -74,23 +82,5 @@ describe("invokeOnError", () => {
     });
     const result = await invokeOnError(baseError, { type: "request" }, onError);
     expect(result).toBe(baseError);
-  });
-
-  it("onError 返回 undefined → 等同于 void，返回原 error", async () => {
-    const onError = vi.fn(() => undefined);
-    const result = await invokeOnError(baseError, { type: "request" }, onError);
-    expect(result).toBe(baseError);
-  });
-
-  it("context 透传 request 类型", async () => {
-    const onError = vi.fn(() => {});
-    await invokeOnError(baseError, { type: "request" }, onError);
-    expect(onError).toHaveBeenCalledWith(baseError, { type: "request" });
-  });
-
-  it("context 透传 refresh 类型", async () => {
-    const onError = vi.fn(() => {});
-    await invokeOnError(baseError, { type: "refresh" }, onError);
-    expect(onError).toHaveBeenCalledWith(baseError, { type: "refresh" });
   });
 });

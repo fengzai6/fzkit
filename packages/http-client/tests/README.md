@@ -1,0 +1,81 @@
+# `@fzkit/http-client` 测试说明
+
+本目录按 **unit / integration** 分层组织测试。用户文档见上级 [`README.md`](../README.md)。
+
+## 如何运行
+
+```bash
+yarn workspace @fzkit/http-client test
+yarn workspace @fzkit/http-client test:watch
+```
+
+## 目录结构
+
+```
+tests/
+├── unit/                 # 纯函数 / 工具逻辑
+│   ├── error.test.ts
+│   ├── refresh.test.ts
+│   ├── retry-policy.test.ts
+│   └── token.test.ts
+├── integration/          # createHttpClient 行为编排
+│   ├── core.test.ts
+│   ├── auth-refresh.test.ts
+│   ├── headers-provider.test.ts
+│   ├── retry.test.ts
+│   ├── dedupe.test.ts
+│   ├── hooks.test.ts
+│   ├── edge-cases.test.ts
+│   ├── cooldown.test.ts
+│   └── proactive-refresh.test.ts
+├── test-utils/
+│   └── mock-axios.ts
+└── README.md
+```
+
+## 分层约定
+
+| 目录 | 职责 | 原则 |
+| --- | --- | --- |
+| `unit/` | 工具函数与策略纯逻辑 | 不经过完整 axios 拦截器链路；边界矩阵放这里 |
+| `integration/` | `createHttpClient` 集成行为 | 只验证编排语义、交互顺序、副作用 |
+
+## 集成测试按主题拆分
+
+| 文件 | 覆盖主题 |
+| --- | --- |
+| `core.test.ts` | axiosConfig 透传、token 注入、基础错误透传 |
+| `auth-refresh.test.ts` | 401/业务失效刷新、并发刷新合并、共享 manager、未启用刷新 |
+| `headers-provider.test.ts` | 动态 headers 注入与覆盖规则 |
+| `retry.test.ts` | 通用 retryPolicy，以及 401 优先于通用重试 |
+| `dedupe.test.ts` | in-flight GET 合并、请求级开关、与 refresh/retry 交互 |
+| `hooks.test.ts` | `onError` / `onBusinessResponse` |
+| `edge-cases.test.ts` | skipRefresh、空 token、refresh 失败语义、回调错误透传等边界 |
+| `cooldown.test.ts` | refresh 冷却窗口与时间边界 |
+| `proactive-refresh.test.ts` | `expiresAt` 驱动的主动刷新 |
+
+## 单元测试
+
+| 文件 | 覆盖主题 |
+| --- | --- |
+| `error.test.ts` | `normalizeError` / `invokeOnError` |
+| `refresh.test.ts` | `shouldSkipRefresh` / `defaultIsRefreshFailure` |
+| `retry-policy.test.ts` | `defaultShouldRetry` / `defaultRetryDelay` / `resolveRetryPolicy` |
+| `token.test.ts` | `formatAccessToken` / `normalizeTokenResult` |
+
+## 维护约定
+
+1. **新用例先判断层级**  
+   纯函数边界 → `unit/`；拦截器/刷新/重试编排 → `integration/`。
+
+2. **按主题放文件，不往单文件堆**  
+   主流程按 `core / auth-refresh / headers / retry / dedupe / hooks` 拆分；边界语义优先进 `edge-cases`。
+
+3. **避免跨文件重复断言**  
+   工具函数矩阵不在 integration 再铺一遍；integration 只保留代表性行为。
+
+4. **同主题状态码/输入合并**  
+   例如 5xx 用 500 代表，不必再为 503 复制等价路径。
+
+5. **文档只维护本文件**  
+   包根 README 不维护详细测试清单。

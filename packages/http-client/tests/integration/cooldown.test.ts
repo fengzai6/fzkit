@@ -1,15 +1,15 @@
-import "./test-utils/mock-axios";
+import "../test-utils/mock-axios";
 import axios from "axios";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createHttpClient } from "../src";
+import { createHttpClient } from "../../src";
 import {
   createRefreshAccessToken,
   createTokenStore,
   queueAxiosError,
   queueCustomHandler,
   queueResponse,
-} from "./test-utils/mock-axios";
+} from "../test-utils/mock-axios";
 
 describe("Token 刷新冷却期机制", () => {
   beforeEach(() => {
@@ -196,29 +196,8 @@ describe("Token 刷新冷却期机制", () => {
     expect(refreshAccessToken).toHaveBeenCalledTimes(2);
   });
 
-  it("场景 7：skipRefreshUrls 不触发刷新逻辑", async () => {
-    const tokenStore = createTokenStore("old-access", "old-refresh");
-    const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
-    const onAuthFailure = vi.fn();
 
-    const http = createHttpClient({
-      axiosConfig: { baseURL: "/api" },
-      getAccessToken: tokenStore.getAccessToken,
-      refreshAccessToken,
-      skipRefreshUrls: ["/public"],
-      onAuthFailure,
-      refreshCooldownMs: 15000,
-    });
-
-    queueAxiosError({ status: 401, data: { message: "unauthorized" } });
-
-    await expect(http.get("/public/data")).rejects.toThrow();
-
-    expect(refreshAccessToken).not.toHaveBeenCalled();
-    expect(onAuthFailure).toHaveBeenCalledTimes(1);
-  });
-
-  it("场景 8：冷却期边界测试（14.9 秒 vs 15.1 秒）", async () => {
+  it("场景 7：冷却期边界测试（14.9 秒 vs 15.1 秒）", async () => {
     const tokenStore = createTokenStore("old-access", "old-refresh");
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
 

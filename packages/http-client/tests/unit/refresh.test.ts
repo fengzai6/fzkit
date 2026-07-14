@@ -1,8 +1,8 @@
 import type { InternalAxiosRequestConfig } from 'axios';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { RequestRetryState } from '../src/types/common';
-import { defaultIsRefreshFailure, shouldSkipRefresh } from '../src/utils/refresh';
+import { RequestRetryState } from '../../src/types/common';
+import { defaultIsRefreshFailure, shouldSkipRefresh } from '../../src/utils/refresh';
 
 vi.mock('axios', async () => {
   const actual = await vi.importActual<typeof import('axios')>('axios');

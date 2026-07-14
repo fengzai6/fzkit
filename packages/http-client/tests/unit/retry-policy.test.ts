@@ -4,7 +4,7 @@ import {
   defaultShouldRetry,
   defaultRetryDelay,
   resolveRetryPolicy,
-} from "../src/utils/refresh";
+} from "../../src/utils/refresh";
 
 vi.mock("axios", async () => {
   const actual = await vi.importActual<typeof import("axios")>("axios");
@@ -120,15 +120,5 @@ describe("resolveRetryPolicy", () => {
     expect(result?.retryDelay).toBe(customRetryDelay);
   });
 
-  it("返回对象中的默认 shouldRetry 行为正确", () => {
-    const policy = resolveRetryPolicy({ maxRetries: 2 });
-    expect(policy?.shouldRetry(makeAxiosError({ status: 500 }), 0)).toBe(true);
-    expect(policy?.shouldRetry(makeAxiosError({ status: 400 }), 0)).toBe(false);
-  });
 
-  it("返回对象中的默认 retryDelay 行为正确", () => {
-    const policy = resolveRetryPolicy({ maxRetries: 2 });
-    expect(policy?.retryDelay(0)).toBe(1000);
-    expect(policy?.retryDelay(1)).toBe(2000);
-  });
 });
