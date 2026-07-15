@@ -4,6 +4,7 @@ import { createHttpClient } from "../../src";
 import {
   createRefreshAccessToken,
   createTokenStore,
+  getHeader,
   queueAxiosError,
   queueCustomHandler,
   queueMatchedHandler,
@@ -141,6 +142,112 @@ describe('createHttpClient / retry', () => {
       expect(response.data).toEqual({ ok: true });
 
       vi.useRealTimers();
+    });
+
+    it('并发 refresh 完成后，5xx 重试会使用最新 token', async () => {
+      const tokenStore = createTokenStore('old-access', 'old-refresh');
+      const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
+      let notifySlowRequestStarted: (() => void) | undefined;
+      let releaseSlowRequest: (() => void) | undefined;
+      const slowRequestStarted = new Promise<void>((resolve) => {
+        notifySlowRequestStarted = resolve;
+      });
+      const waitForRefresh = new Promise<void>((resolve) => {
+        releaseSlowRequest = resolve;
+      });
+      const slowRequestAuthorizations: string[] = [];
+
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken: tokenStore.getAccessToken,
+        refreshAccessToken,
+        retryPolicy: {
+          maxRetries: 1,
+          retryDelay: () => 0,
+        },
+      });
+
+      queueMatchedHandler(
+        (config) => config.url === '/slow' && !(config as any).__retryCount,
+        async (config) => {
+          slowRequestAuthorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+          notifySlowRequestStarted?.();
+          await waitForRefresh;
+          throw { status: 500, data: { message: 'server error' } };
+        }
+      );
+      queueMatchedHandler(
+        (config) => config.url === '/refresh-trigger' && !(config as any)._retry,
+        async () => {
+          throw { status: 401, data: { message: 'unauthorized' } };
+        }
+      );
+      queueMatchedHandler(
+        (config) => config.url === '/auth/refresh',
+        async (config) => ({
+          status: 200,
+          data: {
+            accessToken: 'new-access',
+            refreshToken: 'new-refresh',
+          },
+          config,
+        })
+      );
+      queueMatchedHandler(
+        (config) => config.url === '/refresh-trigger' && !!(config as any)._retry,
+        async (config) => ({ status: 200, data: { ok: true }, config })
+      );
+      queueMatchedHandler(
+        (config) => config.url === '/slow' && (config as any).__retryCount === 1,
+        async (config) => {
+          slowRequestAuthorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+          return { status: 200, data: { ok: true }, config };
+        }
+      );
+
+      const slowRequest = http.get('/slow');
+      await slowRequestStarted;
+      await http.get('/refresh-trigger');
+      releaseSlowRequest?.();
+
+      await expect(slowRequest).resolves.toMatchObject({ data: { ok: true } });
+      expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+      expect(slowRequestAuthorizations).toEqual([
+        'Bearer old-access',
+        'Bearer new-access',
+      ]);
+    });
+
+    it('显式 Authorization 在 5xx 重试时保持不变', async () => {
+      const getAccessToken = vi.fn(async () => 'store-token');
+      const authorizations: string[] = [];
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken,
+        retryPolicy: {
+          maxRetries: 1,
+          retryDelay: () => 0,
+        },
+      });
+
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        throw { status: 500, data: { message: 'server error' } };
+      });
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        return { status: 200, data: { ok: true }, config };
+      });
+
+      await http.get('/profile', {
+        headers: { Authorization: 'Bearer explicit-token' },
+      });
+
+      expect(authorizations).toEqual([
+        'Bearer explicit-token',
+        'Bearer explicit-token',
+      ]);
+      expect(getAccessToken).not.toHaveBeenCalled();
     });
 
     it('用户取消（CanceledError）不会触发通用重试', async () => {

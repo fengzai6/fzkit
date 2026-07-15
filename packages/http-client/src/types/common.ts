@@ -12,6 +12,11 @@ export interface RequestRetryState {
   __retryCount?: number;
   /** 内部标记：请求 headers 已完成注入，避免 dedupe / interceptor 重复处理 */
   __headersPrepared?: boolean;
+  /**
+   * 内部标记：鉴权 header 由工厂注入（非调用方显式传入）。
+   * 通用重试时据此清除旧 token，以便重新 getAccessToken。
+   */
+  __tokenInjected?: boolean;
 }
 
 /**

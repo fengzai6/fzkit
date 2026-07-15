@@ -1,8 +1,4 @@
-import type {
-  AxiosInstance,
-  AxiosRequestConfig,
-  InternalAxiosRequestConfig,
-} from 'axios';
+import type { AxiosInstance, AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { DEFAULT_MESSAGES, DEFAULT_REFRESH_BUFFER_MS } from './constants';
 import { DedupeManager } from './dedupe-manager';
@@ -144,6 +140,8 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       formatAccessToken(resolvedOptions.accessTokenPrefix, token)
     );
     config.headers = headers;
+    // 工厂写入的新 token，通用重试时可安全清除后重读 store
+    config.__tokenInjected = true;
     // 重试需要重新跑 headersProvider / 请求准备逻辑
     config.__headersPrepared = false;
 
@@ -206,6 +204,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
           resolvedOptions.accessTokenHeaderName,
           formatAccessToken(resolvedOptions.accessTokenPrefix, token)
         );
+        config.__tokenInjected = true;
       }
     }
 
@@ -217,7 +216,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   // 仅覆盖 instance.request 时，http.get() 不会进入包装逻辑。
   // 因此只包装 request + get；合并策略仍严格限定 GET。
   const withDedupe = (
-    config: InternalAxiosRequestConfig & RequestRetryState,
+    config: InternalAxiosRequestConfig & RequestRetryState
   ): ReturnType<typeof originalRequest> => {
     const method = (config.method ?? 'get').toLowerCase();
     if (method !== 'get') {
@@ -243,7 +242,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
   const toRequestConfig = (
     configOrUrl: string | InternalAxiosRequestConfig,
-    maybeConfig?: AxiosRequestConfig,
+    maybeConfig?: AxiosRequestConfig
   ): InternalAxiosRequestConfig & RequestRetryState => {
     if (typeof configOrUrl === 'string') {
       return {
@@ -256,7 +255,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
   instance.request = ((
     configOrUrl: string | InternalAxiosRequestConfig,
-    maybeConfig?: AxiosRequestConfig,
+    maybeConfig?: AxiosRequestConfig
   ) => {
     return withDedupe(toRequestConfig(configOrUrl, maybeConfig));
   }) as typeof instance.request;
@@ -266,7 +265,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       toRequestConfig(url, {
         ...(config ?? {}),
         method: 'get',
-      }),
+      })
     );
   }) as typeof instance.get;
 
@@ -347,6 +346,16 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
         ) {
           const delay = resolvedRetryPolicy.retryDelay(retryCount);
           config.__retryCount = retryCount + 1;
+
+          // 清除工厂注入的旧 token，让 prepare 重新 getAccessToken / headersProvider
+          // 调用方显式 Authorization 不带 __tokenInjected，予以保留
+          if (config.__tokenInjected) {
+            const headers = AxiosHeaders.from(config.headers ?? {});
+            headers.delete(resolvedOptions.accessTokenHeaderName);
+            config.headers = headers;
+            delete config.__tokenInjected;
+          }
+          config.__headersPrepared = false;
 
           await new Promise((resolve) => setTimeout(resolve, delay));
           // 内部重试旁路 dedupe：不经过 instance.request 包装
