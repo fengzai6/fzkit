@@ -1,15 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import "../test-utils/mock-axios";
-
 import { createHttpClient } from "../../src";
 import {
   createRefreshAccessToken,
   createTokenStore,
+  getHeader,
   queueAxiosError,
   queueCustomHandler,
   queueMatchedHandler,
   queueResponse,
-} from "../test-utils/mock-axios";
+} from "../test-utils/http-test-server";
 
 describe("createHttpClient edge cases", () => {
   it("命中 skipRefreshUrls 时，401 不会触发 refresh", async () => {
@@ -29,12 +28,18 @@ describe("createHttpClient edge cases", () => {
 
     queueAxiosError({ status: 401, data: { message: "unauthorized" } });
 
-    await expect(
-      http.post("/auth/login", { account: "u", password: "p" }),
-    ).rejects.toMatchObject({
-      name: "Error",
-      message: "Request failed",
-    });
+    const err = await http
+      .post("/auth/login", { account: "u", password: "p" })
+      .then(
+        () => {
+          throw new Error("expected request to fail");
+        },
+        (error) => error,
+      );
+
+    expect(err?.isAxiosError).toBe(true);
+    expect(err.message).toBe("Request failed");
+    expect(err.response?.status).toBe(401);
 
     expect(refreshAccessToken).not.toHaveBeenCalled();
     expect(tokenStore.getRefreshToken).not.toHaveBeenCalled();
@@ -97,7 +102,7 @@ describe("createHttpClient edge cases", () => {
     let retriedAuthorization = "";
 
     queueCustomHandler(async (config) => {
-      retriedAuthorization = config.headers?.Authorization;
+      retriedAuthorization = getHeader(config.headers, 'Authorization') ?? "";
       return { status: 200, data: { ok: true }, config };
     });
 
@@ -198,22 +203,19 @@ describe("createHttpClient edge cases", () => {
       http.get("/me"),
     ]);
 
-    expect(results).toEqual([
-      expect.objectContaining({
-        status: "rejected",
-        reason: expect.objectContaining({
-          name: "Error",
-          message: "refresh server error",
-        }),
-      }),
-      expect.objectContaining({
-        status: "rejected",
-        reason: expect.objectContaining({
-          name: "Error",
-          message: "refresh server error",
-        }),
-      }),
-    ]);
+    expect(results).toHaveLength(2);
+    for (const result of results) {
+      expect(result.status).toBe("rejected");
+      if (result.status !== "rejected") continue;
+      const reason = result.reason as {
+        isAxiosError?: boolean;
+        message?: string;
+        response?: { status?: number };
+      };
+      expect(reason.isAxiosError).toBe(true);
+      expect(reason.message).toBe("refresh server error");
+      expect(reason.response?.status).toBe(500);
+    }
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
     expect(tokenStore.getRefreshToken).toHaveBeenCalledTimes(1);
     expect(onAuthFailure).not.toHaveBeenCalled();
@@ -291,7 +293,7 @@ describe("createHttpClient edge cases", () => {
     });
 
     queueMatchedHandler(
-      (config) => config.url === "/profile" && !config._retry,
+      (config) => config.url === "/profile" && !(config as any)._retry,
       async (config) => {
         const error = new Error("unauthorized") as Error & {
           config: any;
@@ -311,7 +313,7 @@ describe("createHttpClient edge cases", () => {
       },
     );
     queueMatchedHandler(
-      (config) => config.url === "/me" && !config._retry,
+      (config) => config.url === "/me" && !(config as any)._retry,
       async (config) => {
         const error = new Error("unauthorized") as Error & {
           config: any;
@@ -350,16 +352,16 @@ describe("createHttpClient edge cases", () => {
     const retriedAuthorizations: string[] = [];
 
     queueMatchedHandler(
-      (config) => config.url === "/profile" && config._retry,
+      (config) => config.url === "/profile" && !!(config as any)._retry,
       async (config) => {
-        retriedAuthorizations.push(config.headers?.Authorization);
+        retriedAuthorizations.push(getHeader(config.headers, "Authorization") ?? "");
         return { status: 200, data: { ok: "first" }, config };
       },
     );
     queueMatchedHandler(
-      (config) => config.url === "/me" && config._retry,
+      (config) => config.url === "/me" && !!(config as any)._retry,
       async (config) => {
-        retriedAuthorizations.push(config.headers?.Authorization);
+        retriedAuthorizations.push(getHeader(config.headers, "Authorization") ?? "");
         return { status: 200, data: { ok: "second" }, config };
       },
     );
@@ -495,7 +497,7 @@ describe("createHttpClient edge cases", () => {
     queueAxiosError({ status: 401, data: { message: "unauthorized" } });
     queueCustomHandler(async (config) => ({
       status: 200,
-      data: { ok: true, auth: config.headers?.Authorization },
+      data: { ok: true, auth: getHeader(config.headers, 'Authorization') },
       config,
     }));
 
@@ -566,12 +568,14 @@ describe("createHttpClient edge cases", () => {
     });
 
     expect(onAuthFailure).toHaveBeenCalledTimes(1);
-    expect(onAuthFailure).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: "Error",
-        message: "Request failed",
-      }),
-    );
+    const authFailureArg = (onAuthFailure.mock.calls as unknown as Array<[unknown]>)[0]?.[0] as {
+      isAxiosError?: boolean;
+      message?: string;
+      response?: { status?: number };
+    };
+    expect(authFailureArg?.isAxiosError).toBe(true);
+    expect(authFailureArg?.message).toBe("Request failed");
+    expect(authFailureArg?.response?.status).toBe(401);
   });
 
   it("onBusinessResponse 抛出的特定消息能在 onError 中正常接收", async () => {

@@ -4,18 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { RequestRetryState } from '../../src/types/common';
 import { defaultIsRefreshFailure, shouldSkipRefresh } from '../../src/utils/refresh';
 
-vi.mock('axios', async () => {
-  const actual = await vi.importActual<typeof import('axios')>('axios');
-  return {
-    ...actual,
-    default: {
-      ...actual.default,
-      isAxiosError: actual.default.isAxiosError,
-    },
-    isAxiosError: actual.isAxiosError,
-  };
-});
-
 const createRequestConfig = (
   config: Partial<InternalAxiosRequestConfig & RequestRetryState> = {}
 ): InternalAxiosRequestConfig & RequestRetryState => {

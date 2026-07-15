@@ -9,6 +9,16 @@ yarn workspace @fzkit/http-client test
 yarn workspace @fzkit/http-client test:watch
 ```
 
+## 测试基建原则
+
+- integration 使用**真实 axios 实例**
+- 只替换传输层（`adapter`），不伪造 `AxiosInstance` / interceptors
+- 错误对象是真实 `AxiosError`
+- unit 测试不 mock axios 模块，直接验证纯函数
+- 目标是验证真实行为，而不是“假绿”
+
+测试基建入口：[`test-utils/http-test-server.ts`](./test-utils/http-test-server.ts)
+
 ## 目录结构
 
 ```
@@ -29,7 +39,7 @@ tests/
 │   ├── cooldown.test.ts
 │   └── proactive-refresh.test.ts
 ├── test-utils/
-│   └── mock-axios.ts
+│   └── http-test-server.ts
 └── README.md
 ```
 
@@ -38,7 +48,7 @@ tests/
 | 目录 | 职责 | 原则 |
 | --- | --- | --- |
 | `unit/` | 工具函数与策略纯逻辑 | 不经过完整 axios 拦截器链路；边界矩阵放这里 |
-| `integration/` | `createHttpClient` 集成行为 | 只验证编排语义、交互顺序、副作用 |
+| `integration/` | `createHttpClient` 集成行为 | 使用真实 axios，只 mock 网络响应 |
 
 ## 集成测试按主题拆分
 
@@ -68,14 +78,14 @@ tests/
 1. **新用例先判断层级**  
    纯函数边界 → `unit/`；拦截器/刷新/重试编排 → `integration/`。
 
-2. **按主题放文件，不往单文件堆**  
-   主流程按 `core / auth-refresh / headers / retry / dedupe / hooks` 拆分；边界语义优先进 `edge-cases`。
+2. **integration 必须走真实 axios**  
+   不允许再引入手写 `MockAxiosInstance` 替身。
 
-3. **避免跨文件重复断言**  
-   工具函数矩阵不在 integration 再铺一遍；integration 只保留代表性行为。
+3. **按主题放文件，不往单文件堆**  
+   主流程按 `core / auth-refresh / headers / retry / dedupe / hooks` 拆分。
 
-4. **同主题状态码/输入合并**  
-   例如 5xx 用 500 代表，不必再为 503 复制等价路径。
+4. **避免跨文件重复断言**  
+   工具函数矩阵不在 integration 再铺一遍。
 
 5. **文档只维护本文件**  
    包根 README 不维护详细测试清单。

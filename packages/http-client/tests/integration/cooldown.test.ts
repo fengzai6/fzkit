@@ -1,15 +1,14 @@
-import "../test-utils/mock-axios";
 import axios from "axios";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
 import { createHttpClient } from "../../src";
 import {
   createRefreshAccessToken,
   createTokenStore,
+  getHeader,
   queueAxiosError,
   queueCustomHandler,
   queueResponse,
-} from "../test-utils/mock-axios";
+} from "../test-utils/http-test-server";
 
 describe("Token 刷新冷却期机制", () => {
   beforeEach(() => {
@@ -51,7 +50,7 @@ describe("Token 刷新冷却期机制", () => {
     queueAxiosError({ status: 401, data: { message: "unauthorized" } });
     queueCustomHandler(async (config) => {
       // 应该使用新 token 重试，不会再次刷新
-      expect(config.headers?.Authorization).toBe("Bearer new-access");
+      expect(getHeader(config.headers, 'Authorization')).toBe("Bearer new-access");
       return { status: 200, data: { result: "second-retry" }, config };
     });
 
@@ -90,7 +89,7 @@ describe("Token 刷新冷却期机制", () => {
 
     queueAxiosError({ status: 401 });
     queueCustomHandler(async (config) => {
-      expect(config.headers?.Authorization).toBe("Bearer new-access");
+      expect(getHeader(config.headers, 'Authorization')).toBe("Bearer new-access");
       return { status: 200, data: { result: "slow-retry" } };
     });
 
@@ -131,7 +130,7 @@ describe("Token 刷新冷却期机制", () => {
       data: { accessToken: "token-2", refreshToken: "refresh-2" },
     });
     queueCustomHandler(async (config) => {
-      expect(config.headers?.Authorization).toBe("Bearer token-2");
+      expect(getHeader(config.headers, 'Authorization')).toBe("Bearer token-2");
       return { status: 200, data: { result: "second" } };
     });
 
@@ -196,7 +195,6 @@ describe("Token 刷新冷却期机制", () => {
     expect(refreshAccessToken).toHaveBeenCalledTimes(2);
   });
 
-
   it("场景 7：冷却期边界测试（14.9 秒 vs 15.1 秒）", async () => {
     const tokenStore = createTokenStore("old-access", "old-refresh");
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
@@ -223,7 +221,7 @@ describe("Token 刷新冷却期机制", () => {
 
     queueAxiosError({ status: 401 });
     queueCustomHandler(async (config) => {
-      expect(config.headers?.Authorization).toBe("Bearer token-1");
+      expect(getHeader(config.headers, 'Authorization')).toBe("Bearer token-1");
       return { status: 200, data: { result: "within-cooldown" } };
     });
 
@@ -240,7 +238,7 @@ describe("Token 刷新冷却期机制", () => {
       data: { accessToken: "token-2", refreshToken: "refresh-2" },
     });
     queueCustomHandler(async (config) => {
-      expect(config.headers?.Authorization).toBe("Bearer token-2");
+      expect(getHeader(config.headers, 'Authorization')).toBe("Bearer token-2");
       return { status: 200, data: { result: "after-cooldown" } };
     });
 

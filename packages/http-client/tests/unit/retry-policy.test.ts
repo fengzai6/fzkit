@@ -1,22 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { AxiosError } from "axios";
+import axios, { AxiosError, CanceledError } from "axios";
 import {
   defaultShouldRetry,
   defaultRetryDelay,
   resolveRetryPolicy,
 } from "../../src/utils/refresh";
-
-vi.mock("axios", async () => {
-  const actual = await vi.importActual<typeof import("axios")>("axios");
-  return {
-    ...actual,
-    default: {
-      ...actual.default,
-      isAxiosError: actual.default.isAxiosError,
-    },
-    isAxiosError: actual.isAxiosError,
-  };
-});
 
 const makeAxiosError = (
   options: { status?: number; response?: boolean } = {},
@@ -42,6 +30,19 @@ describe("defaultShouldRetry", () => {
   it("AxiosError 无 response（网络错误）重试", () => {
     const error = makeAxiosError({ response: false });
     expect(defaultShouldRetry(error)).toBe(true);
+  });
+
+  it("用户取消（CanceledError）不重试", () => {
+    const canceled = new CanceledError("canceled");
+    expect(axios.isCancel(canceled)).toBe(true);
+    expect(axios.isAxiosError(canceled)).toBe(true);
+    expect(canceled.response).toBeUndefined();
+    expect(defaultShouldRetry(canceled)).toBe(false);
+  });
+
+  it("ERR_CANCELED 也不重试", () => {
+    const canceled = new AxiosError("aborted", AxiosError.ERR_CANCELED);
+    expect(defaultShouldRetry(canceled)).toBe(false);
   });
 
   it("AxiosError 5xx 状态码重试", () => {

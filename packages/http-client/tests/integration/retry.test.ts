@@ -1,6 +1,5 @@
+import axios from "axios";
 import { describe, expect, it, vi } from "vitest";
-import "../test-utils/mock-axios";
-
 import { createHttpClient } from "../../src";
 import {
   createRefreshAccessToken,
@@ -9,7 +8,7 @@ import {
   queueCustomHandler,
   queueMatchedHandler,
   queueResponse,
-} from "../test-utils/mock-axios";
+} from "../test-utils/http-test-server";
 
 describe('createHttpClient / retry', () => {
   describe('retryPolicy', () => {
@@ -32,7 +31,6 @@ describe('createHttpClient / retry', () => {
 
       expect(response.data).toEqual({ ok: true });
     });
-
 
     it('超过最大重试次数后会抛出错误', async () => {
       const http = createHttpClient({
@@ -117,7 +115,7 @@ describe('createHttpClient / retry', () => {
       });
 
       queueMatchedHandler(
-        (config) => config.url === '/profile' && !config.__retryCount,
+        (config) => config.url === '/profile' && !(config as any).__retryCount,
         async (config) => {
           const error = Object.assign(new Error('Network Error'), {
             config,
@@ -128,7 +126,7 @@ describe('createHttpClient / retry', () => {
       );
 
       queueMatchedHandler(
-        (config) => config.url === '/profile' && config.__retryCount === 1,
+        (config) => config.url === '/profile' && (config as any).__retryCount === 1,
         async (config) => ({
           status: 200,
           data: { ok: true },
@@ -143,6 +141,30 @@ describe('createHttpClient / retry', () => {
       expect(response.data).toEqual({ ok: true });
 
       vi.useRealTimers();
+    });
+
+    it('用户取消（CanceledError）不会触发通用重试', async () => {
+      let attempt = 0;
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken: async () => '',
+        retryPolicy: {
+          maxRetries: 2,
+          retryDelay: () => 0,
+        },
+      });
+
+      queueCustomHandler(async (config) => {
+        attempt += 1;
+        const error = new axios.CanceledError('canceled');
+        error.config = config;
+        throw error;
+      });
+
+      await expect(http.get('/profile')).rejects.toMatchObject({
+        code: 'ERR_CANCELED',
+      });
+      expect(attempt).toBe(1);
     });
   });
 

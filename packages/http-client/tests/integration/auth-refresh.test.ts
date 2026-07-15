@@ -1,15 +1,14 @@
 import axios from "axios";
 import { describe, expect, it, vi } from "vitest";
-import "../test-utils/mock-axios";
-
 import { createHttpClient } from "../../src";
 import {
   createRefreshAccessToken,
   createTokenStore,
+  getHeader,
   queueAxiosError,
   queueCustomHandler,
   queueResponse,
-} from "../test-utils/mock-axios";
+} from "../test-utils/http-test-server";
 
 describe('createHttpClient / auth-refresh', () => {
   it('并发 401 请求只刷新一次，并在重试时使用新 token', async () => {
@@ -37,12 +36,12 @@ describe('createHttpClient / auth-refresh', () => {
     const retriedAuthHeaders: string[] = [];
 
     queueCustomHandler(async (config) => {
-      retriedAuthHeaders.push(config.headers?.Authorization);
+      retriedAuthHeaders.push(getHeader(config.headers, 'Authorization') ?? '');
       return { status: 200, data: { ok: true }, config };
     });
 
     queueCustomHandler(async (config) => {
-      retriedAuthHeaders.push(config.headers?.Authorization);
+      retriedAuthHeaders.push(getHeader(config.headers, 'Authorization') ?? '');
       return { status: 200, data: { ok: true }, config };
     });
 
@@ -149,7 +148,7 @@ describe('createHttpClient / auth-refresh', () => {
     let retriedAuthorization = '';
 
     queueCustomHandler(async (config) => {
-      retriedAuthorization = config.headers?.Authorization;
+      retriedAuthorization = getHeader(config.headers, 'Authorization') ?? "";
       return { status: 200, data: { ok: true }, config };
     });
 
@@ -208,8 +207,9 @@ describe('createHttpClient / auth-refresh', () => {
     queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
 
     await expect(http.get('/profile')).rejects.toMatchObject({
-      name: 'Error',
+      isAxiosError: true,
       message: 'Request failed',
+      response: { status: 401 },
     });
 
     expect(onAuthFailure).toHaveBeenCalledTimes(1);

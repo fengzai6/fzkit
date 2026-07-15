@@ -1,14 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import "../test-utils/mock-axios";
-
 import { createHttpClient } from "../../src";
 import {
   createRefreshAccessToken,
   createTokenStore,
+  getHeader,
   queueAxiosError,
   queueCustomHandler,
   queueResponse,
-} from "../test-utils/mock-axios";
+} from "../test-utils/http-test-server";
 
 describe('createHttpClient / headersProvider', () => {
   describe('headersProvider', () => {
@@ -30,7 +29,7 @@ describe('createHttpClient / headersProvider', () => {
         receivedHeaders = {
           'x-trace-id': config.headers?.['x-trace-id'],
           'x-request-id': config.headers?.['x-request-id'],
-          Authorization: config.headers?.Authorization,
+          Authorization: getHeader(config.headers, 'Authorization') ?? "",
         };
         return { status: 200, data: { ok: true }, config };
       });
@@ -66,7 +65,7 @@ describe('createHttpClient / headersProvider', () => {
         receivedHeaders = {
           'x-tenant-id': config.headers?.['x-tenant-id'],
           'x-region': config.headers?.['x-region'],
-          Authorization: config.headers?.Authorization,
+          Authorization: getHeader(config.headers, 'Authorization') ?? "",
         };
         return { status: 200, data: { ok: true }, config };
       });
@@ -94,7 +93,7 @@ describe('createHttpClient / headersProvider', () => {
       let receivedAuthorization = '';
 
       queueCustomHandler(async (config) => {
-        receivedAuthorization = config.headers?.Authorization;
+        receivedAuthorization = getHeader(config.headers, 'Authorization') ?? "";
         return { status: 200, data: { ok: true }, config };
       });
 
@@ -118,7 +117,7 @@ describe('createHttpClient / headersProvider', () => {
       let receivedAuthorization: unknown;
 
       queueCustomHandler(async (config) => {
-        receivedAuthorization = config.headers?.Authorization ?? config.headers?.authorization;
+        receivedAuthorization = getHeader(config.headers, 'Authorization') ?? config.headers?.authorization;
         return { status: 200, data: { ok: true }, config };
       });
 
@@ -140,7 +139,7 @@ describe('createHttpClient / headersProvider', () => {
 
       queueCustomHandler(async (config) => {
         receivedHeaders = {
-          Authorization: config.headers?.Authorization,
+          Authorization: getHeader(config.headers, 'Authorization') ?? "",
           'x-trace-id': config.headers?.['x-trace-id'],
         };
         return { status: 200, data: { ok: true }, config };
@@ -169,7 +168,7 @@ describe('createHttpClient / headersProvider', () => {
 
       queueCustomHandler(async (config) => {
         receivedHeaders = {
-          Authorization: config.headers?.Authorization,
+          Authorization: getHeader(config.headers, 'Authorization') ?? "",
           'x-trace-id': config.headers?.['x-trace-id'],
         };
         return { status: 200, data: { ok: true }, config };
@@ -217,7 +216,7 @@ describe('createHttpClient / headersProvider', () => {
       let retriedHeaders: Record<string, string> = {};
       queueCustomHandler(async (config) => {
         retriedHeaders = {
-          Authorization: config.headers?.Authorization,
+          Authorization: getHeader(config.headers, 'Authorization') ?? "",
           'x-trace-id': config.headers?.['x-trace-id'],
         };
         return { status: 200, data: { ok: true }, config };

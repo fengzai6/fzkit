@@ -1,10 +1,12 @@
 import axios from "axios";
 import { describe, expect, it, vi } from "vitest";
-import "../test-utils/mock-axios";
-
 import { createHttpClient } from "../../src";
 import type { AccessTokenResult } from "../../src/types/token";
-import { queueCustomHandler, queueResponse } from "../test-utils/mock-axios";
+import {
+  getHeader,
+  queueCustomHandler,
+  queueResponse,
+} from "../test-utils/http-test-server";
 
 describe("Token 主动刷新", () => {
   it("无效 expiresAt 不触发主动刷新", async () => {
@@ -24,7 +26,7 @@ describe("Token 主动刷新", () => {
     });
 
     queueCustomHandler(async (config) => {
-      expect(config.headers?.Authorization).toBe("Bearer valid-token");
+      expect(getHeader(config.headers, 'Authorization')).toBe("Bearer valid-token");
       return { status: 200, data: { ok: true } };
     });
 
@@ -51,7 +53,7 @@ describe("Token 主动刷新", () => {
     });
 
     queueCustomHandler(async (config) => {
-      expect(config.headers?.Authorization).toBe("Bearer valid-token");
+      expect(getHeader(config.headers, 'Authorization')).toBe("Bearer valid-token");
       return { status: 200, data: { ok: true } };
     });
 

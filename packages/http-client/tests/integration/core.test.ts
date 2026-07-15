@@ -1,13 +1,13 @@
+import axios from "axios";
 import { describe, expect, it, vi } from "vitest";
-import "../test-utils/mock-axios";
-
 import { createHttpClient } from "../../src";
 import {
   createRefreshAccessToken,
   createTokenStore,
+  getHeader,
   queueAxiosError,
   queueCustomHandler,
-} from "../test-utils/mock-axios";
+} from "../test-utils/http-test-server";
 
 describe('createHttpClient / core', () => {
   it('会透传 axiosConfig 到客户端 defaults', () => {
@@ -47,7 +47,7 @@ describe('createHttpClient / core', () => {
     let receivedAuthorization = '';
 
     queueCustomHandler(async (config) => {
-      receivedAuthorization = config.headers?.Authorization;
+      receivedAuthorization = getHeader(config.headers, 'Authorization') ?? "";
       return { status: 200, data: { ok: true }, config };
     });
 
@@ -74,7 +74,7 @@ describe('createHttpClient / core', () => {
     let receivedAuthorization: unknown = 'unset';
 
     queueCustomHandler(async (config) => {
-      receivedAuthorization = config.headers?.Authorization;
+      receivedAuthorization = getHeader(config.headers, 'Authorization') ?? "";
       return { status: 200, data: { ok: true }, config };
     });
 
@@ -101,7 +101,7 @@ describe('createHttpClient / core', () => {
     let receivedAuthorization: unknown;
 
     queueCustomHandler(async (config) => {
-      receivedAuthorization = config.headers?.Authorization;
+      receivedAuthorization = getHeader(config.headers, 'Authorization') ?? "";
       return { status: 200, data: { ok: true }, config };
     });
 
@@ -109,7 +109,8 @@ describe('createHttpClient / core', () => {
 
     expect(response.data).toEqual({ ok: true });
     expect(getAccessToken).toHaveBeenCalledTimes(1);
-    expect(receivedAuthorization).toBeUndefined();
+    // 真实 axios 下“未注入”可能表现为 undefined，或被归一成空字符串
+    expect(receivedAuthorization === undefined || receivedAuthorization === "").toBe(true);
   });
 
   it('非 401 的 axios 错误会透传原始错误', async () => {
@@ -130,8 +131,12 @@ describe('createHttpClient / core', () => {
     });
 
     await expect(http.get('/profile')).rejects.toMatchObject({
-      name: 'Error',
+      isAxiosError: true,
       message: 'Request failed',
+      response: {
+        status: 500,
+        data: { code: 50001, message: 'server error' },
+      },
     });
 
     expect(tokenStore.clearAuth).not.toHaveBeenCalled();

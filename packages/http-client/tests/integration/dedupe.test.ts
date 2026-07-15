@@ -1,14 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import "../test-utils/mock-axios";
-
 import { createHttpClient } from "../../src";
 import {
   createRefreshAccessToken,
   createTokenStore,
+  getHeader,
   queueAxiosError,
   queueCustomHandler,
   queueResponse,
-} from "../test-utils/mock-axios";
+} from "../test-utils/http-test-server";
 
 describe('createHttpClient / dedupe', () => {
   describe('dedupePolicy', () => {
@@ -335,7 +334,7 @@ describe('createHttpClient / dedupe', () => {
       });
       queueCustomHandler(async (config) => ({
         status: 200,
-        data: { ok: true, auth: config.headers?.Authorization },
+        data: { ok: true, auth: getHeader(config.headers, 'Authorization') },
         config,
       }));
 

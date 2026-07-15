@@ -1,13 +1,11 @@
 import axios from "axios";
 import { describe, expect, it, vi } from "vitest";
-import "../test-utils/mock-axios";
-
 import { createHttpClient } from "../../src";
 import {
   createTokenStore,
   queueAxiosError,
   queueResponse,
-} from "../test-utils/mock-axios";
+} from "../test-utils/http-test-server";
 
 describe('createHttpClient / hooks', () => {
   describe('onError', () => {
