@@ -1,4 +1,8 @@
-import type { AxiosInstance, InternalAxiosRequestConfig } from 'axios';
+import type {
+  AxiosInstance,
+  AxiosRequestConfig,
+  InternalAxiosRequestConfig,
+} from 'axios';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { DEFAULT_MESSAGES, DEFAULT_REFRESH_BUFFER_MS } from './constants';
 import { DedupeManager } from './dedupe-manager';
@@ -157,9 +161,19 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
     // 先合并调用方 / headersProvider 的 headers，再做大小写无关的 token 判定
     const headers = AxiosHeaders.from(config.headers ?? {});
+    // refresh 重试时已写入新 token：保留它，避免 headersProvider 用旧 Authorization 覆盖
+    const refreshedAuth = config._retry
+      ? headers.get(resolvedOptions.accessTokenHeaderName)
+      : undefined;
+
     if (runtimeHeaders) {
       headers.set(runtimeHeaders);
     }
+
+    if (refreshedAuth != null) {
+      headers.set(resolvedOptions.accessTokenHeaderName, refreshedAuth);
+    }
+
     config.headers = headers;
 
     const currentAuthorization = headers.get(resolvedOptions.accessTokenHeaderName);
@@ -172,7 +186,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       const tokenResult = await resolvedOptions.getAccessToken();
       const { token, expiresAt } = normalizeTokenResult(tokenResult);
 
-      if (token !== '') {
+      if (token) {
         // 主动刷新：token 即将过期时异步触发刷新，不阻塞当前请求
         if (
           refreshEnabled &&
@@ -199,8 +213,12 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     return config;
   };
 
-  // 请求级仅可覆盖 enabled；generateKey 固定使用客户端级配置
-  instance.request = ((config: InternalAxiosRequestConfig & RequestRetryState) => {
+  // axios.create 返回绑定函数实例：get 在 create 时已绑定到内部 context，
+  // 仅覆盖 instance.request 时，http.get() 不会进入包装逻辑。
+  // 因此只包装 request + get；合并策略仍严格限定 GET。
+  const withDedupe = (
+    config: InternalAxiosRequestConfig & RequestRetryState,
+  ): ReturnType<typeof originalRequest> => {
     const method = (config.method ?? 'get').toLowerCase();
     if (method !== 'get') {
       return originalRequest(config);
@@ -208,14 +226,12 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
     const requestDedupePolicy = config.dedupePolicy;
     const shouldDedupe = requestDedupePolicy?.enabled ?? clientDedupeEnabled;
-
     if (!shouldDedupe) {
       return originalRequest(config);
     }
 
     const key = dedupeManager.getKey(config);
     const pendingPromise = dedupeManager.getPending(key);
-
     if (pendingPromise) {
       return pendingPromise as ReturnType<typeof originalRequest>;
     }
@@ -223,7 +239,36 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     const promise = originalRequest(config);
     dedupeManager.setPending(key, promise);
     return promise;
+  };
+
+  const toRequestConfig = (
+    configOrUrl: string | InternalAxiosRequestConfig,
+    maybeConfig?: AxiosRequestConfig,
+  ): InternalAxiosRequestConfig & RequestRetryState => {
+    if (typeof configOrUrl === 'string') {
+      return {
+        ...(maybeConfig ?? {}),
+        url: configOrUrl,
+      } as InternalAxiosRequestConfig & RequestRetryState;
+    }
+    return configOrUrl as InternalAxiosRequestConfig & RequestRetryState;
+  };
+
+  instance.request = ((
+    configOrUrl: string | InternalAxiosRequestConfig,
+    maybeConfig?: AxiosRequestConfig,
+  ) => {
+    return withDedupe(toRequestConfig(configOrUrl, maybeConfig));
   }) as typeof instance.request;
+
+  instance.get = ((url: string, config?: AxiosRequestConfig) => {
+    return withDedupe(
+      toRequestConfig(url, {
+        ...(config ?? {}),
+        method: 'get',
+      }),
+    );
+  }) as typeof instance.get;
 
   instance.interceptors.request.use(
     async (config: InternalAxiosRequestConfig & RequestRetryState) => {
@@ -248,7 +293,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
         const businessResult = await resolvedOptions.onBusinessResponse(response);
 
         if (businessResult instanceof Error) {
-          throw businessResult;
+          return rejectWithError(businessResult, 'request');
         }
 
         // 仅接受完整 AxiosResponse 形态，避免 {status,data} 业务对象被误替换

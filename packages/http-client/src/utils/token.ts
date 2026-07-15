@@ -21,23 +21,26 @@ export const normalizeTokenResult = (result: AccessTokenResult) => {
     return { token: result ?? "", expiresAt: null };
   }
 
+  // 对象形态 token 也可能是 null/undefined，统一归一为空串，避免注入 "Bearer null"
+  const token = result.token ?? "";
+
   // 验证 expiresAt 是否为有效的时间值
   const expiresAtValue = result.expiresAt;
 
   // 处理无效值：null、undefined、空字符串、0
   if (expiresAtValue == null || expiresAtValue === "" || expiresAtValue === 0) {
-    return { token: result.token, expiresAt: null };
+    return { token, expiresAt: null };
   }
 
   const expiresAtDate = new Date(expiresAtValue);
 
   // 检查是否为 Invalid Date
   if (Number.isNaN(expiresAtDate.getTime())) {
-    return { token: result.token, expiresAt: null };
+    return { token, expiresAt: null };
   }
 
   return {
-    token: result.token,
+    token,
     expiresAt: expiresAtDate,
   };
 };

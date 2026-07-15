@@ -232,5 +232,48 @@ describe('createHttpClient / headersProvider', () => {
         'x-trace-id': 'trace-2',
       });
     });
+
+    it('刷新后重试时 headersProvider 返回的旧 Authorization 不会覆盖新 token', async () => {
+      const tokenStore = createTokenStore('old-access', 'old-refresh');
+      const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
+
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken: tokenStore.getAccessToken,
+        refreshAccessToken,
+        // 模拟 store 尚未更新时 headersProvider 仍返回旧 Authorization
+        headersProvider: () => ({
+          Authorization: 'Bearer old-access',
+          'x-trace-id': 'trace-after-refresh',
+        }),
+      });
+
+      queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
+      queueResponse({
+        status: 200,
+        data: {
+          accessToken: 'new-access',
+          refreshToken: 'new-refresh',
+        },
+      });
+
+      let retriedHeaders: Record<string, string> = {};
+      queueCustomHandler(async (config) => {
+        retriedHeaders = {
+          Authorization: getHeader(config.headers, 'Authorization') ?? '',
+          'x-trace-id': config.headers?.['x-trace-id'],
+        };
+        return { status: 200, data: { ok: true }, config };
+      });
+
+      const response = await http.get('/profile');
+
+      expect(response.data).toEqual({ ok: true });
+      expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+      expect(retriedHeaders).toEqual({
+        Authorization: 'Bearer new-access',
+        'x-trace-id': 'trace-after-refresh',
+      });
+    });
   });
 });

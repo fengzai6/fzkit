@@ -48,7 +48,7 @@ export interface RetryPolicy {
 
   /**
    * 判断是否需要重试。
-   * 默认：网络错误（无 response）或 5xx 状态码时重试。
+   * 默认：网络错误（无 response）或 5xx 状态码时重试；用户取消不重试。
    */
   shouldRetry?: (error: unknown, retryCount: number) => boolean;
 
@@ -128,7 +128,9 @@ export interface HttpClientOptions<T extends AccessTokenResult = AccessTokenResu
    * - 请求追踪：`{ 'x-trace-id': crypto.randomUUID() }`
    * - 业务标识：从 store 读取 `{ 'x-tenant-id': tenantId }`
    *
-   * 注意：返回的 headers 会覆盖默认注入的 headers（如 Authorization）。
+   * 注意：
+   * - 首次请求时，返回的 headers 会覆盖默认注入的 headers（如 Authorization）
+   * - 鉴权刷新后的重试请求中，新 token 优先，不会被 headersProvider 的旧 Authorization 覆盖
    */
   headersProvider?: () => Record<string, string> | Promise<Record<string, string>>;
 

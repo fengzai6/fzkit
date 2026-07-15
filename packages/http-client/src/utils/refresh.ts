@@ -4,7 +4,7 @@
  * @internal
  */
 import type { InternalAxiosRequestConfig } from "axios";
-import axios from "axios";
+import axios, { AxiosError } from "axios";
 import { DEFAULT_RETRY_DELAY_CAP } from "../constants";
 import type { RequestRetryState } from "../types/common";
 import type { RetryPolicy } from "../types/http-client-options";
@@ -12,11 +12,16 @@ import type { RetryPolicy } from "../types/http-client-options";
 /**
  * 默认的重试判断逻辑。
  * 网络错误（AxiosError 无 response）或 5xx 状态码时重试。
- * 非 AxiosError（如编程错误）不重试。
+ * 用户取消 / 非 AxiosError 不重试。
  */
 export const defaultShouldRetry = (error: unknown): boolean => {
   // 非 AxiosError 不重试（如 onBusinessResponse 抛出的普通 Error）
   if (!axios.isAxiosError(error)) {
+    return false;
+  }
+
+  // 用户取消（AbortController / CancelToken）不重试
+  if (axios.isCancel(error) || error.code === AxiosError.ERR_CANCELED) {
     return false;
   }
 

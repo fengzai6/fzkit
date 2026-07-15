@@ -113,6 +113,31 @@ describe('createHttpClient / core', () => {
     expect(receivedAuthorization === undefined || receivedAuthorization === "").toBe(true);
   });
 
+  it('getAccessToken 返回 { token: null } 时不会注入 "Bearer null"', async () => {
+    const getAccessToken = vi.fn(async () => ({ token: null }) as any);
+
+    const http = createHttpClient({
+      axiosConfig: {
+        baseURL: '/api',
+      },
+      getAccessToken,
+    });
+
+    let receivedAuthorization: unknown;
+
+    queueCustomHandler(async (config) => {
+      receivedAuthorization = getHeader(config.headers, 'Authorization') ?? '';
+      return { status: 200, data: { ok: true }, config };
+    });
+
+    const response = await http.get('/profile');
+
+    expect(response.data).toEqual({ ok: true });
+    expect(getAccessToken).toHaveBeenCalledTimes(1);
+    expect(receivedAuthorization).not.toBe('Bearer null');
+    expect(receivedAuthorization === undefined || receivedAuthorization === '').toBe(true);
+  });
+
   it('非 401 的 axios 错误会透传原始错误', async () => {
     const tokenStore = createTokenStore('old-access', 'old-refresh');
 

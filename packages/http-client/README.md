@@ -128,9 +128,10 @@ import {
 
 说明：
 
-- `getAccessToken` 返回空值 / 空字符串时，不注入鉴权 header
+- `getAccessToken` 返回空值 / 空字符串 / `{ token: null|undefined }` 时，不注入鉴权 header
 - 调用方显式传入鉴权 header（含空字符串）时，工厂不覆盖
 - `headersProvider` 返回的 headers 会覆盖同名默认注入项
+- 鉴权刷新后的重试请求中，新 token 优先，不会被 `headersProvider` 的旧 Authorization 覆盖
 
 ```ts
 const http = createHttpClient({
@@ -207,7 +208,7 @@ const http = createHttpClient({
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `retryPolicy.maxRetries` | `0` | 最大重试次数（不含首次） |
-| `retryPolicy.shouldRetry` | 网络错误或 5xx | 是否重试 |
+| `retryPolicy.shouldRetry` | 网络错误或 5xx（取消不重试） | 是否重试 |
 | `retryPolicy.retryDelay` | 指数退避，上限 30s | 重试延迟 |
 | `dedupePolicy.enabled` | `false` | 是否启用 in-flight GET 合并 |
 | `dedupePolicy.generateKey` | `method:baseURL:url:stableParams` | 合并 key |

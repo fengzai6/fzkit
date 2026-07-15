@@ -59,6 +59,20 @@ describe("normalizeTokenResult", () => {
     });
   });
 
+  it("对象 token 为 null → { token: '', expiresAt: null }", () => {
+    expect(normalizeTokenResult({ token: null } as any)).toEqual({
+      token: "",
+      expiresAt: null,
+    });
+  });
+
+  it("对象 token 为 undefined → { token: '', expiresAt: null }", () => {
+    expect(normalizeTokenResult({ token: undefined } as any)).toEqual({
+      token: "",
+      expiresAt: null,
+    });
+  });
+
   it("expiresAt 为 0 → expiresAt: null", () => {
     expect(normalizeTokenResult({ token: "abc", expiresAt: 0 })).toEqual({
       token: "abc",
