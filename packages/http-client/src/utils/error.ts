@@ -3,7 +3,9 @@
  *
  * @internal
  */
+import axios, { AxiosError } from "axios";
 import type { ErrorContext } from "../types/common";
+import { cloneDeep } from "./common";
 
 /**
  * 将任意值标准化为 Error 实例。
@@ -27,6 +29,40 @@ export const normalizeError = (error: unknown): Error => {
   } catch {
     return new Error(String(error));
   }
+};
+
+/**
+ * 分叉错误实例，避免共享 Promise rejection 让多个消费者拿到同一引用。
+ */
+export const cloneError = (error: unknown): unknown => {
+  if (axios.isAxiosError(error)) {
+    return new AxiosError(
+      error.message,
+      error.code,
+      error.config,
+      error.request,
+      error.response
+        ? {
+            ...error.response,
+            data: cloneDeep(error.response.data),
+          }
+        : undefined,
+    );
+  }
+
+  if (error instanceof Error) {
+    const forked = new Error(error.message);
+    forked.name = error.name;
+    forked.stack = error.stack;
+    if ("cause" in error) {
+      (forked as Error & { cause?: unknown }).cause = (
+        error as Error & { cause?: unknown }
+      ).cause;
+    }
+    return forked;
+  }
+
+  return error;
 };
 
 /**

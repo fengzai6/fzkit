@@ -12,7 +12,12 @@ export interface DedupePolicy {
 
   /**
    * 自定义合并 key 生成器。
-   * 默认：`method:baseURL:url:stableParams`
+   * 默认：`method:baseURL:url:stableParams:headersProviderSnapshot`
+   *
+   * 默认实现仅纳入 `headersProvider()` 返回值快照（`config.__dedupeProviderHeaders`），
+   * 不纳入调用方 `config.headers` 或工厂注入的 token。
+   * params 稳定序列化支持 plain object / array / URLSearchParams / Date / Map / Set；
+   * 循环引用会抛错，避免误合并。
    */
   generateKey?: (config: AxiosRequestConfig) => string;
 }

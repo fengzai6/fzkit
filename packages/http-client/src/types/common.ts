@@ -17,6 +17,11 @@ export interface RequestRetryState {
    * 通用重试时据此清除旧 token，以便重新 getAccessToken。
    */
   __tokenInjected?: boolean;
+  /**
+   * 内部快照：headersProvider 本次返回值。
+   * 仅用于 dedupe key，不含调用方显式 headers / 工厂 token 注入。
+   */
+  __dedupeProviderHeaders?: Record<string, string> | null;
 }
 
 /**

@@ -1,0 +1,220 @@
+import type {
+  AxiosAdapter,
+  AxiosResponse,
+  InternalAxiosRequestConfig,
+} from 'axios';
+import axios, { AxiosError } from 'axios';
+import type { DedupeManager, SharedPendingEntry } from './dedupe-manager';
+import type { RequestRetryState } from './types/common';
+import {
+  cloneDeep,
+  createCanceledError,
+  createTimeoutError,
+  isCanceled,
+  normalizeTimeoutMs,
+  subscribeCancel,
+} from './utils/common';
+
+type GetAdapter = (
+  adapters: InternalAxiosRequestConfig['adapter'],
+  config?: InternalAxiosRequestConfig
+) => AxiosAdapter;
+
+/**
+ * 将 shared 错误分叉为绑定当前 consumer config 的独立错误实例。
+ * 仅 dedupe 合并路径使用。
+ */
+const forkError = (error: unknown, config: InternalAxiosRequestConfig): unknown => {
+  if (axios.isAxiosError(error)) {
+    return new AxiosError(
+      error.message,
+      error.code,
+      config,
+      error.request,
+      error.response
+        ? {
+            ...error.response,
+            data: cloneDeep(error.response.data),
+            config,
+          }
+        : undefined
+    );
+  }
+
+  if (error instanceof Error) {
+    const forked = new Error(error.message);
+    forked.name = error.name;
+    forked.stack = error.stack;
+    if ('cause' in error) {
+      (forked as Error & { cause?: unknown }).cause = (error as Error & {
+        cause?: unknown;
+      }).cause;
+    }
+    return forked;
+  }
+
+  return error;
+};
+
+/**
+ * adapter 层 in-flight GET 合并。
+ *
+ * - 共享底层网络 Promise + 内部 AbortController
+ * - 每个消费者绑定自己的 config / cancel / timeout
+ * - 消费者取消仅为逻辑取消；refCount 归零才物理 abort
+ * - shared timeout 取参与者中的 max(timeout)；任一无限则 shared 不强制超时
+ * - 成功响应只深拷贝 data，避免消费者互相污染
+ *
+ * @internal
+ */
+export const createDedupeAdapter = ({
+  underlyingAdapter,
+  dedupeManager,
+  clientDedupeEnabled,
+}: {
+  underlyingAdapter: InternalAxiosRequestConfig['adapter'];
+  dedupeManager: DedupeManager;
+  clientDedupeEnabled: boolean;
+}): AxiosAdapter => {
+  // axios 运行时 getAdapter(adapters, config) 支持第二参；类型定义仅声明 1 参
+  const getAdapter = axios.getAdapter as GetAdapter;
+
+  const dispatch = (config: InternalAxiosRequestConfig): Promise<AxiosResponse> =>
+    Promise.resolve(getAdapter(underlyingAdapter, config)(config));
+
+  const createSharedEntry = (
+    config: InternalAxiosRequestConfig
+  ): SharedPendingEntry<AxiosResponse> => {
+    const controller = new AbortController();
+    // 剥离调用方 cancel / timeout，改绑内部 controller；timeout 由 manager 统一调度
+    const {
+      signal: _signal,
+      cancelToken: _cancelToken,
+      timeout: _timeout,
+      ...rest
+    } = config;
+
+    const sharedConfig = {
+      ...rest,
+      signal: controller.signal,
+      // 禁用 axios adapter 内置 timeout，避免与 shared max-timeout 双计时
+      timeout: 0,
+    } as InternalAxiosRequestConfig;
+
+    return {
+      promise: dispatch(sharedConfig),
+      controller,
+      refCount: 0,
+      timeouts: [],
+      maxTimeoutMs: 0,
+      startedAt: Date.now(),
+      closed: false,
+    };
+  };
+
+  const bindConsumer = (
+    entry: SharedPendingEntry<AxiosResponse>,
+    config: InternalAxiosRequestConfig
+  ): Promise<AxiosResponse> =>
+    new Promise((resolve, reject) => {
+      if (isCanceled(config)) {
+        reject(createCanceledError(config));
+        return;
+      }
+
+      const timeoutMs = normalizeTimeoutMs(config.timeout);
+      dedupeManager.retain(entry, timeoutMs);
+
+      let settled = false;
+      let localTimeoutId: ReturnType<typeof setTimeout> | undefined;
+
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (localTimeoutId != null) {
+          clearTimeout(localTimeoutId);
+        }
+        cleanupCancel();
+        dedupeManager.release(entry, timeoutMs);
+        fn();
+      };
+
+      const onConsumerLeave = (error: unknown) => {
+        settle(() => reject(error));
+      };
+
+      const cleanupCancel = subscribeCancel(config, () => {
+        onConsumerLeave(createCanceledError(config));
+      });
+
+      if (timeoutMs > 0) {
+        localTimeoutId = setTimeout(() => {
+          onConsumerLeave(createTimeoutError(config, timeoutMs));
+        }, timeoutMs);
+      }
+
+      void entry.promise.then(
+        (response) => {
+          if (isCanceled(config)) {
+            onConsumerLeave(createCanceledError(config));
+            return;
+          }
+          settle(() =>
+            resolve({
+              ...response,
+              data: cloneDeep(response.data),
+              config,
+            })
+          );
+        },
+        (error) => {
+          if (isCanceled(config)) {
+            onConsumerLeave(createCanceledError(config));
+            return;
+          }
+
+          // shared 因 max-timeout / 全员取消 abort 时，映射为当前 consumer 语义
+          if (
+            axios.isCancel(error) ||
+            (axios.isAxiosError(error) && error.code === AxiosError.ERR_CANCELED)
+          ) {
+            if (entry.abortReason === 'timeout') {
+              onConsumerLeave(
+                createTimeoutError(config, entry.maxTimeoutMs || timeoutMs || 0)
+              );
+              return;
+            }
+            onConsumerLeave(createCanceledError(config));
+            return;
+          }
+
+          settle(() => reject(forkError(error, config)));
+        }
+      );
+    });
+
+  return (config) => {
+    const method = (config.method ?? 'get').toLowerCase();
+    const enabled =
+      (config as InternalAxiosRequestConfig & RequestRetryState).dedupePolicy?.enabled ??
+      clientDedupeEnabled;
+
+    if (method !== 'get' || !enabled) {
+      return dispatch(config);
+    }
+
+    // 已取消的请求不创建/join shared，避免孤儿请求
+    if (isCanceled(config)) {
+      return Promise.reject(createCanceledError(config));
+    }
+
+    const key = dedupeManager.getKey(config);
+    let entry = dedupeManager.getPending<AxiosResponse>(key);
+    if (!entry) {
+      entry = createSharedEntry(config);
+      dedupeManager.setPending(key, entry);
+    }
+
+    return bindConsumer(entry, config);
+  };
+};

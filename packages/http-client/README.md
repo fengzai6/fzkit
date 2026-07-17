@@ -211,7 +211,7 @@ const http = createHttpClient({
 | `retryPolicy.shouldRetry` | 网络错误或 5xx（取消不重试） | 是否重试 |
 | `retryPolicy.retryDelay` | 指数退避，上限 30s | 重试延迟 |
 | `dedupePolicy.enabled` | `false` | 是否启用 in-flight GET 合并 |
-| `dedupePolicy.generateKey` | `method:baseURL:url:stableParams` | 合并 key |
+| `dedupePolicy.generateKey` | `method:baseURL:url:stableParams:headersProvider` | 合并 key |
 
 补充：
 
@@ -219,7 +219,32 @@ const http = createHttpClient({
 - dedupe 仅对 GET 生效
 - 请求级可用 `{ dedupePolicy: { enabled: false } }` 覆盖客户端级开关
 - 请求级只能覆盖 `enabled`，不能改 `generateKey`
-- 内部 refresh / retry 会旁路 dedupe，避免自引用挂起
+- dedupe 在 adapter 层生效，覆盖 `http(url)` / `http.get` / `http.request` 等入口
+- 内部 refresh / retry 在失败后 pending 已清理，可正常重放，不会自死锁
+
+#### dedupe 语义边界
+
+- **合并粒度**：仅 in-flight；请求结束后相同 key 会重新发起
+- **默认 key**：`method + baseURL + url + stableParams + headersProvider 快照`
+  - 只纳入 `headersProvider()` 返回值，不纳入调用方 `config.headers` / 工厂注入的 token
+  - 未配置 `headersProvider` 时该段为空
+- **取消**：
+  - 每个消费者的 `signal` / `cancelToken` 只取消自己
+  - 使用引用计数；全部消费者都离开后，才 abort 底层 shared 请求
+  - 已取消的请求不会创建 shared，避免孤儿请求
+- **超时**：
+  - 每个消费者按自己的 `timeout` 做本地超时
+  - shared 物理超时取当前参与者中的 `max(timeout)`
+  - 任一参与者 `timeout === 0`（显式关闭）时，shared 不强制超时
+  - 客户端默认 `timeout: 15_000`，未单独配置时会按该值参与 max 计算
+- **响应隔离**：
+  - 成功响应深拷贝 `data`
+  - 失败时 `error.response.data` 也会深拷贝隔离
+  - `onBusinessResponse` 返回完整响应替换时，也会深拷贝 `data`
+  - 共享 refresh 失败时，每个 waiter 拿到独立错误实例
+  - `headers/status/request` **不保证**引用共享（axios 管线可能重建）；仅保证 `data` 隔离
+- **params 序列化**：默认 key 稳定支持 plain object / array / `URLSearchParams` / `Date` / `Map` / `Set`；循环引用会抛出可控错误
+- **网络侧 config**：底层请求以首个创建 shared 的 leader config 为准（除 cancel/timeout 外）
 
 ### 业务钩子
 

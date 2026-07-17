@@ -1,12 +1,14 @@
-import type { AxiosInstance, AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
+import type { AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { DEFAULT_MESSAGES, DEFAULT_REFRESH_BUFFER_MS } from './constants';
+import { createDedupeAdapter } from './create-dedupe-adapter';
 import { DedupeManager } from './dedupe-manager';
 import { REFRESH_SKIPPED, TokenRefreshManager } from './token-refresh-manager';
 import type { ErrorContext, RequestRetryState } from './types/common';
 import type { HttpClientOptions, ResolvedHttpClientOptions } from './types/http-client-options';
 import type { AccessTokenResult } from './types/token';
-import { invokeOnError, normalizeError } from './utils/error';
+import { cloneDeep } from './utils/common';
+import { cloneError, invokeOnError, normalizeError } from './utils/error';
 import { defaultIsRefreshFailure, resolveRetryPolicy, shouldSkipRefresh } from './utils/refresh';
 import { formatAccessToken, isTokenExpiringSoon, normalizeTokenResult } from './utils/token';
 
@@ -47,12 +49,17 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     ...resolvedOptions.axiosConfig,
   });
 
-  // 包装 request 方法，实现请求合并（仅 GET）
-  // 内部 refresh / retry 通过 replayRequest(=originalRequest) 旁路 dedupe，
-  // 避免 pending 自引用死锁，也不污染业务 config
+  // dedupe 放在 adapter 层：覆盖 http() / http.get / http.request 等所有入口。
+  // 内部 refresh / retry 仍走 instance.request；失败后 pending 会清理，不会自死锁。
   const originalRequest = instance.request.bind(instance);
   const replayRequest = (config: InternalAxiosRequestConfig & RequestRetryState) =>
     originalRequest(config);
+
+  instance.defaults.adapter = createDedupeAdapter({
+    underlyingAdapter: instance.defaults.adapter,
+    dedupeManager,
+    clientDedupeEnabled,
+  });
 
   const handleAuthFailure = async (error?: unknown) => {
     await resolvedOptions.onAuthFailure?.(error);
@@ -79,32 +86,37 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
     };
 
-    return refreshManager.runRefresh(async () => {
-      let result: AccessTokenResult;
+    // TokenRefreshManager 共享 Promise：成功结果可共享，失败需为每个 waiter 分叉错误实例
+    try {
+      return await refreshManager.runRefresh(async () => {
+        let result: AccessTokenResult;
 
-      try {
-        result = await requestRefreshAccessToken();
-      } catch (error) {
-        const normalizedError = normalizeError(error);
-        const isAuthFailure = resolvedOptions.isRefreshFailure(error);
+        try {
+          result = await requestRefreshAccessToken();
+        } catch (error) {
+          const normalizedError = normalizeError(error);
+          const isAuthFailure = resolvedOptions.isRefreshFailure(error);
 
-        if (isAuthFailure) {
+          if (isAuthFailure) {
+            await rejectRefreshAuthFailure();
+          }
+
+          // 非鉴权失败（如网络错误 / 编程错误），不调用 handleAuthFailure
+          throw await invokeOnError(normalizedError, { type: 'refresh' }, resolvedOptions.onError);
+        }
+
+        const { token } = normalizeTokenResult(result);
+
+        // 空 token 视为刷新鉴权失败：不写冷却，不重试业务请求
+        if (!token) {
           await rejectRefreshAuthFailure();
         }
 
-        // 非鉴权失败（如网络错误 / 编程错误），不调用 handleAuthFailure
-        throw await invokeOnError(normalizedError, { type: 'refresh' }, resolvedOptions.onError);
-      }
-
-      const { token } = normalizeTokenResult(result);
-
-      // 空 token 视为刷新鉴权失败：不写冷却，不重试业务请求
-      if (!token) {
-        await rejectRefreshAuthFailure();
-      }
-
-      return result;
-    });
+        return result;
+      });
+    } catch (error) {
+      throw cloneError(error);
+    }
   };
 
   const retryAfterRefresh = async (config: InternalAxiosRequestConfig & RequestRetryState) => {
@@ -145,7 +157,6 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     // 重试需要重新跑 headersProvider / 请求准备逻辑
     config.__headersPrepared = false;
 
-    // 内部重试旁路 dedupe：不经过 instance.request 包装
     return replayRequest(config);
   };
 
@@ -156,6 +167,12 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
     const headersProvider = resolvedOptions.headersProvider;
     const runtimeHeaders = headersProvider ? await headersProvider() : undefined;
+    // 仅快照 headersProvider 返回值供 dedupe key 使用；调用方 headers / token 注入不参与
+    config.__dedupeProviderHeaders = runtimeHeaders
+      ? { ...runtimeHeaders }
+      : headersProvider
+        ? {}
+        : null;
 
     // 先合并调用方 / headersProvider 的 headers，再做大小写无关的 token 判定
     const headers = AxiosHeaders.from(config.headers ?? {});
@@ -212,63 +229,6 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     return config;
   };
 
-  // axios.create 返回绑定函数实例：get 在 create 时已绑定到内部 context，
-  // 仅覆盖 instance.request 时，http.get() 不会进入包装逻辑。
-  // 因此只包装 request + get；合并策略仍严格限定 GET。
-  const withDedupe = (
-    config: InternalAxiosRequestConfig & RequestRetryState
-  ): ReturnType<typeof originalRequest> => {
-    const method = (config.method ?? 'get').toLowerCase();
-    if (method !== 'get') {
-      return originalRequest(config);
-    }
-
-    const requestDedupePolicy = config.dedupePolicy;
-    const shouldDedupe = requestDedupePolicy?.enabled ?? clientDedupeEnabled;
-    if (!shouldDedupe) {
-      return originalRequest(config);
-    }
-
-    const key = dedupeManager.getKey(config);
-    const pendingPromise = dedupeManager.getPending(key);
-    if (pendingPromise) {
-      return pendingPromise as ReturnType<typeof originalRequest>;
-    }
-
-    const promise = originalRequest(config);
-    dedupeManager.setPending(key, promise);
-    return promise;
-  };
-
-  const toRequestConfig = (
-    configOrUrl: string | InternalAxiosRequestConfig,
-    maybeConfig?: AxiosRequestConfig
-  ): InternalAxiosRequestConfig & RequestRetryState => {
-    if (typeof configOrUrl === 'string') {
-      return {
-        ...(maybeConfig ?? {}),
-        url: configOrUrl,
-      } as InternalAxiosRequestConfig & RequestRetryState;
-    }
-    return configOrUrl as InternalAxiosRequestConfig & RequestRetryState;
-  };
-
-  instance.request = ((
-    configOrUrl: string | InternalAxiosRequestConfig,
-    maybeConfig?: AxiosRequestConfig
-  ) => {
-    return withDedupe(toRequestConfig(configOrUrl, maybeConfig));
-  }) as typeof instance.request;
-
-  instance.get = ((url: string, config?: AxiosRequestConfig) => {
-    return withDedupe(
-      toRequestConfig(url, {
-        ...(config ?? {}),
-        method: 'get',
-      })
-    );
-  }) as typeof instance.get;
-
   instance.interceptors.request.use(
     async (config: InternalAxiosRequestConfig & RequestRetryState) => {
       return prepareRequestHeaders(config);
@@ -305,7 +265,11 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
           'headers' in businessResult &&
           'statusText' in businessResult
         ) {
-          return businessResult;
+          // 替换响应也隔离 data，避免 dedupe 多消费者共享同一引用
+          return {
+            ...businessResult,
+            data: cloneDeep(businessResult.data),
+          };
         }
       }
 
@@ -358,7 +322,6 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
           config.__headersPrepared = false;
 
           await new Promise((resolve) => setTimeout(resolve, delay));
-          // 内部重试旁路 dedupe：不经过 instance.request 包装
           return replayRequest(config);
         }
       }

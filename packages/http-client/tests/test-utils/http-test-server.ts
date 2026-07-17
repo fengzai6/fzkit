@@ -23,7 +23,8 @@ const settleSuccess = async (
   config: InternalAxiosRequestConfig,
   partial: Partial<AxiosResponse>,
 ): Promise<AxiosResponse> => {
-  const response: AxiosResponse = {
+  // adapter 只返回原始响应；transformResponse 由 axios dispatchRequest 负责
+  return {
     data: partial.data ?? null,
     status: partial.status ?? 200,
     statusText: partial.statusText ?? "OK",
@@ -31,27 +32,6 @@ const settleSuccess = async (
     config,
     request: partial.request ?? { mock: true },
   };
-
-  // 走 axios 真实响应转换链路
-  const headersForTransform = response.headers as any;
-  if (typeof config.transformResponse === "function") {
-    response.data = config.transformResponse(
-      response.data,
-      headersForTransform,
-      response.status,
-    );
-  } else if (Array.isArray(config.transformResponse)) {
-    for (const transformer of config.transformResponse) {
-      response.data = transformer.call(
-        config,
-        response.data,
-        headersForTransform,
-        response.status,
-      );
-    }
-  }
-
-  return response;
 };
 
 const settleError = async (

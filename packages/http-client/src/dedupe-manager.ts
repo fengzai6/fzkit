@@ -1,4 +1,38 @@
 import type { AxiosRequestConfig } from "axios";
+import type { RequestRetryState } from "./types/common";
+
+/**
+ * shared abort 原因。
+ *
+ * @internal
+ */
+export type SharedAbortReason = "timeout" | "release";
+
+/**
+ * 共享 in-flight 请求的运行时状态。
+ *
+ * @internal
+ */
+export interface SharedPendingEntry<T = unknown> {
+  /** 底层网络 Promise（结果会被各 consumer fork） */
+  promise: Promise<T>;
+  /** 内部 AbortController：仅在 refCount 归零或 shared timeout 时 abort */
+  controller: AbortController;
+  /** 仍在等待结果的消费者数量 */
+  refCount: number;
+  /** 当前参与者 timeout 列表；0 表示无超时（无限） */
+  timeouts: number[];
+  /** 当前生效的 shared 物理 timeout（ms）；0 表示无超时 */
+  maxTimeoutMs: number;
+  /** shared 请求开始时间，用于延长 timeout 时计算剩余时间 */
+  startedAt: number;
+  /** shared 侧 timeout 定时器 */
+  timeoutId?: ReturnType<typeof setTimeout>;
+  /** 已关闭：不可再 join，防止 abort 后 race 复用 */
+  closed: boolean;
+  /** 关闭原因，供 consumer 映射错误语义 */
+  abortReason?: SharedAbortReason;
+}
 
 /**
  * 请求合并管理器。
@@ -7,7 +41,7 @@ import type { AxiosRequestConfig } from "axios";
  * @internal
  */
 export class DedupeManager {
-  private pending = new Map<string, Promise<unknown>>();
+  private pending = new Map<string, SharedPendingEntry>();
   private generateKey: (config: AxiosRequestConfig) => string;
 
   constructor(generateKey?: (config: AxiosRequestConfig) => string) {
@@ -16,14 +50,17 @@ export class DedupeManager {
 
   /**
    * 默认的 key 生成器。
-   * 由 lower-case method + baseURL + url + 稳定序列化 params 组成。
+   * 由 lower-case method + baseURL + url + 稳定序列化 params + headersProvider 快照组成。
    */
   private defaultGenerateKey(config: AxiosRequestConfig): string {
     const method = (config.method ?? "get").toLowerCase();
     const baseURL = config.baseURL ?? "";
     const url = config.url ?? "";
     const sortedParams = this.stableSerialize(config.params);
-    return `${method}:${baseURL}:${url}:${sortedParams}`;
+    const providerHeaders = this.stableSerialize(
+      (config as AxiosRequestConfig & RequestRetryState).__dedupeProviderHeaders ?? null,
+    );
+    return `${method}:${baseURL}:${url}:${sortedParams}:${providerHeaders}`;
   }
 
   private stableSerialize(value: unknown): string {
@@ -31,37 +68,71 @@ export class DedupeManager {
       return "";
     }
 
-    if (value instanceof URLSearchParams) {
-      return JSON.stringify(
-        Array.from(value.entries()).sort(([a], [b]) => a.localeCompare(b)),
-      );
-    }
-
-    if (Array.isArray(value)) {
-      return JSON.stringify(value.map((item) => this.normalizeForSerialize(item)));
-    }
-
-    if (typeof value === "object") {
-      return JSON.stringify(this.normalizeForSerialize(value));
-    }
-
-    return JSON.stringify(value);
+    return JSON.stringify(this.normalizeForSerialize(value, new WeakSet<object>()));
   }
 
-  private normalizeForSerialize(value: unknown): unknown {
+  private normalizeForSerialize(value: unknown, seen: WeakSet<object>): unknown {
     if (value == null || typeof value !== "object") {
       return value;
     }
 
-    if (Array.isArray(value)) {
-      return value.map((item) => this.normalizeForSerialize(item));
+    if (value instanceof Date) {
+      return { __type: "Date", value: value.toISOString() };
     }
 
-    return Object.fromEntries(
+    if (value instanceof URLSearchParams) {
+      return {
+        __type: "URLSearchParams",
+        value: Array.from(value.entries()).sort(([a], [b]) => a.localeCompare(b)),
+      };
+    }
+
+    if (value instanceof Set) {
+      const items = Array.from(value).map((item) => this.normalizeForSerialize(item, seen));
+      return {
+        __type: "Set",
+        value: items
+          .map((item) => JSON.stringify(item))
+          .sort((a, b) => a.localeCompare(b))
+          .map((item) => JSON.parse(item) as unknown),
+      };
+    }
+
+    if (value instanceof Map) {
+      const entries = Array.from(value.entries()).map(
+        ([key, nested]) =>
+          [
+            this.normalizeForSerialize(key, seen),
+            this.normalizeForSerialize(nested, seen),
+          ] as const,
+      );
+      return {
+        __type: "Map",
+        value: entries
+          .map(([key, nested]) => [JSON.stringify(key), key, nested] as const)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([, key, nested]) => [key, nested]),
+      };
+    }
+
+    if (seen.has(value)) {
+      throw new TypeError("Circular structure in dedupe key serialization");
+    }
+    seen.add(value);
+
+    if (Array.isArray(value)) {
+      const normalized = value.map((item) => this.normalizeForSerialize(item, seen));
+      seen.delete(value);
+      return normalized;
+    }
+
+    const normalizedObject = Object.fromEntries(
       Object.entries(value as Record<string, unknown>)
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, nested]) => [key, this.normalizeForSerialize(nested)]),
+        .map(([key, nested]) => [key, this.normalizeForSerialize(nested, seen)]),
     );
+    seen.delete(value);
+    return normalizedObject;
   }
 
   /**
@@ -72,26 +143,120 @@ export class DedupeManager {
   }
 
   /**
-   * 检查是否有正在进行的相同请求。
-   * 有则返回该 Promise，无则返回 null。
+   * 读取可 join 的 pending entry。
+   * closed 的 entry 视为不可复用。
    */
-  getPending<T>(key: string): Promise<T> | null {
-    const promise = this.pending.get(key);
-    return (promise as Promise<T> | undefined) ?? null;
+  getPending<T>(key: string): SharedPendingEntry<T> | null {
+    const entry = this.pending.get(key);
+    if (!entry || entry.closed) {
+      return null;
+    }
+    return entry as SharedPendingEntry<T>;
   }
 
   /**
-   * 注册新的请求。
+   * 注册新的 shared 请求。
    */
-  setPending<T>(key: string, promise: Promise<T>): void {
-    this.pending.set(key, promise);
+  setPending<T>(key: string, entry: SharedPendingEntry<T>): void {
+    this.pending.set(key, entry as SharedPendingEntry);
 
-    // 请求完成后自动清理（使用 then 替代 finally，避免派生 Promise 未消费导致 unhandledrejection）
     const cleanup = () => {
-      if (this.pending.get(key) === promise) {
+      this.clearTimer(entry);
+      if (this.pending.get(key) === entry) {
         this.pending.delete(key);
       }
     };
-    void promise.then(cleanup, cleanup);
+    // then 替代 finally，避免派生 Promise 未消费导致 unhandledrejection
+    void entry.promise.then(cleanup, cleanup);
+  }
+
+  /**
+   * consumer 加入 shared。
+   * @param timeoutMs 0 表示无超时
+   */
+  retain(entry: SharedPendingEntry, timeoutMs: number): void {
+    entry.refCount += 1;
+    entry.timeouts.push(timeoutMs);
+    this.recomputeTimeout(entry);
+  }
+
+  /**
+   * consumer 离开 shared。
+   * 当 refCount 归零时 abort 底层请求并标记 closed。
+   */
+  release(entry: SharedPendingEntry, timeoutMs: number): void {
+    const index = entry.timeouts.indexOf(timeoutMs);
+    if (index >= 0) {
+      entry.timeouts.splice(index, 1);
+    }
+
+    entry.refCount = Math.max(0, entry.refCount - 1);
+
+    if (entry.closed) {
+      return;
+    }
+
+    if (entry.refCount === 0) {
+      this.abortEntry(entry, "release");
+      return;
+    }
+
+    this.recomputeTimeout(entry);
+  }
+
+  private recomputeTimeout(entry: SharedPendingEntry): void {
+    if (entry.closed) {
+      return;
+    }
+
+    // 任一参与者无 timeout（0）时，shared 不强制超时
+    if (entry.timeouts.some((item) => item <= 0)) {
+      entry.maxTimeoutMs = 0;
+      this.clearTimer(entry);
+      return;
+    }
+
+    const nextMax = entry.timeouts.length > 0 ? Math.max(...entry.timeouts) : 0;
+    entry.maxTimeoutMs = nextMax;
+
+    if (nextMax <= 0) {
+      this.clearTimer(entry);
+      return;
+    }
+
+    const elapsed = Date.now() - entry.startedAt;
+    const remaining = nextMax - elapsed;
+
+    this.clearTimer(entry);
+
+    if (remaining <= 0) {
+      this.abortEntry(entry, "timeout");
+      return;
+    }
+
+    entry.timeoutId = setTimeout(() => {
+      this.abortEntry(entry, "timeout");
+    }, remaining);
+  }
+
+  private abortEntry(entry: SharedPendingEntry, reason: SharedAbortReason): void {
+    if (entry.closed) {
+      return;
+    }
+
+    entry.closed = true;
+    entry.abortReason = reason;
+    this.clearTimer(entry);
+
+    if (!entry.controller.signal.aborted) {
+      entry.controller.abort();
+    }
+  }
+
+  private clearTimer(entry: SharedPendingEntry): void {
+    if (entry.timeoutId != null) {
+      clearTimeout(entry.timeoutId);
+      entry.timeoutId = undefined;
+    }
   }
 }
