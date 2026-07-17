@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { normalizeError, invokeOnError } from "../../src/utils/error";
+import { normalizeError, invokeOnError, cloneError } from "../../src/utils/error";
 
 describe("normalizeError", () => {
   it("Error 实例直接返回", () => {
@@ -82,5 +82,29 @@ describe("invokeOnError", () => {
     });
     const result = await invokeOnError(baseError, { type: "request" }, onError);
     expect(result).toBe(baseError);
+  });
+});
+
+
+describe("cloneError", () => {
+  it("cloneError 保留自定义属性", () => {
+    const original = new Error("mapped") as Error & {
+      code?: string;
+      meta?: { source: string };
+    };
+    original.name = "MappedError";
+    original.code = "MAPPED";
+    original.meta = { source: "onError" };
+
+    const cloned = cloneError(original) as Error & {
+      code?: string;
+      meta?: { source: string };
+    };
+
+    expect(cloned).not.toBe(original);
+    expect(cloned.message).toBe("mapped");
+    expect(cloned.name).toBe("MappedError");
+    expect(cloned.code).toBe("MAPPED");
+    expect(cloned.meta).toEqual({ source: "onError" });
   });
 });

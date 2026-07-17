@@ -72,7 +72,8 @@ console.log(profile.data);
 ## 设计原则
 
 1. **token 存储完全交给业务侧**  
-   库不内置 storage，只通过 `getAccessToken` / `refreshAccessToken` 读写。
+   库不内置 storage，只通过 `getAccessToken` / `refreshAccessToken` 读写。  
+   `refreshAccessToken` 返回新 token / `expiresAt` 时，业务必须写回 `getAccessToken` 使用的数据源。
 
 2. **尽量保留 axios 语义**  
    成功返回 `AxiosResponse`；失败默认透传 `AxiosError`。
@@ -209,7 +210,7 @@ const http = createHttpClient({
 | --- | --- | --- |
 | `retryPolicy.maxRetries` | `0` | 最大重试次数（不含首次） |
 | `retryPolicy.shouldRetry` | 网络错误或 5xx（取消不重试） | 是否重试 |
-| `retryPolicy.retryDelay` | 指数退避，上限 30s | 重试延迟 |
+| `retryPolicy.retryDelay` | 指数退避，上限 30s | 重试延迟；非有限/负数按 0ms；回调抛错停止重试并走 `onError` |
 | `dedupePolicy.enabled` | `false` | 是否启用 in-flight GET 合并 |
 | `dedupePolicy.generateKey` | `method:baseURL:url:stableParams:headersProvider` | 合并 key |
 
@@ -250,8 +251,8 @@ const http = createHttpClient({
 
 | 字段 | 说明 |
 | --- | --- |
-| `onBusinessResponse` | 成功响应拦截：`void` 继续，`Error` 失败，完整 `AxiosResponse` 替换响应 |
-| `onError` | 请求失败 / 刷新失败钩子，可替换错误 |
+| `onBusinessResponse` | 成功响应拦截：`void` 继续，`Error` / throw 失败，完整 `AxiosResponse` 替换响应 |
+| `onError` | 请求失败 / 刷新失败钩子，可替换错误；`return Error` 与 `throw` 都会进入该钩子 |
 | `errorMessages` | 覆盖内部英文默认文案（`refreshTokenExpired` / `loginExpired`） |
 
 ```ts
@@ -327,6 +328,13 @@ refreshFailureCodes: [1001002],
 ### 5. 多个 http 客户端如何共享一次刷新？
 
 创建共享的 `TokenRefreshManager`，通过 `refreshManager` 注入给多个 `createHttpClient` 实例。
+
+共享 manager 表示同一鉴权域：
+
+- 一次合并 refresh 事务的鉴权失败只会触发一次 `onAuthFailure`
+- 使用发起该次 refresh 的 client 回调
+- 建议所有共享 client 使用同一 token 数据源与等价 logout 行为
+- 外部 manager 的冷却由构造参数决定；client 的 `refreshCooldownMs` 不会回写已有 manager
 
 ### 6. 请求级如何临时关闭 dedupe？
 

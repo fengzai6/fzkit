@@ -249,27 +249,32 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       }
 
       if (resolvedOptions.onBusinessResponse) {
-        const businessResult = await resolvedOptions.onBusinessResponse(response);
+        try {
+          const businessResult = await resolvedOptions.onBusinessResponse(response);
 
-        if (businessResult instanceof Error) {
-          return rejectWithError(businessResult, 'request');
-        }
+          if (businessResult instanceof Error) {
+            return rejectWithError(businessResult, 'request');
+          }
 
-        // 仅接受完整 AxiosResponse 形态，避免 {status,data} 业务对象被误替换
-        if (
-          businessResult &&
-          typeof businessResult === 'object' &&
-          'status' in businessResult &&
-          'data' in businessResult &&
-          'config' in businessResult &&
-          'headers' in businessResult &&
-          'statusText' in businessResult
-        ) {
-          // 替换响应也隔离 data，避免 dedupe 多消费者共享同一引用
-          return {
-            ...businessResult,
-            data: cloneDeep(businessResult.data),
-          };
+          // 仅接受完整 AxiosResponse 形态，避免 {status,data} 业务对象被误替换
+          if (
+            businessResult &&
+            typeof businessResult === 'object' &&
+            'status' in businessResult &&
+            'data' in businessResult &&
+            'config' in businessResult &&
+            'headers' in businessResult &&
+            'statusText' in businessResult
+          ) {
+            // 替换响应也隔离 data，避免 dedupe 多消费者共享同一引用
+            return {
+              ...businessResult,
+              data: cloneDeep(businessResult.data),
+            };
+          }
+        } catch (businessError) {
+          // throw Error / throw 非 Error 与 return Error 对齐，统一进入 onError(request)
+          return rejectWithError(businessError, 'request');
         }
       }
 
@@ -304,25 +309,34 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       if (resolvedRetryPolicy) {
         const retryCount = config.__retryCount ?? 0;
 
-        if (
-          retryCount < resolvedRetryPolicy.maxRetries &&
-          resolvedRetryPolicy.shouldRetry(error, retryCount)
-        ) {
-          const delay = resolvedRetryPolicy.retryDelay(retryCount);
-          config.__retryCount = retryCount + 1;
+        try {
+          const shouldRetry = resolvedRetryPolicy.shouldRetry(error, retryCount);
 
-          // 清除工厂注入的旧 token，让 prepare 重新 getAccessToken / headersProvider
-          // 调用方显式 Authorization 不带 __tokenInjected，予以保留
-          if (config.__tokenInjected) {
-            const headers = AxiosHeaders.from(config.headers ?? {});
-            headers.delete(resolvedOptions.accessTokenHeaderName);
-            config.headers = headers;
-            delete config.__tokenInjected;
+          if (retryCount < resolvedRetryPolicy.maxRetries && shouldRetry) {
+            const rawDelay = resolvedRetryPolicy.retryDelay(retryCount);
+            // 非有限 / 负数 delay 归一为 0，避免 timer 警告或异常挂起
+            const delay =
+              typeof rawDelay === 'number' && Number.isFinite(rawDelay) && rawDelay > 0
+                ? rawDelay
+                : 0;
+            config.__retryCount = retryCount + 1;
+
+            // 清除工厂注入的旧 token，让 prepare 重新 getAccessToken / headersProvider
+            // 调用方显式 Authorization 不带 __tokenInjected，予以保留
+            if (config.__tokenInjected) {
+              const headers = AxiosHeaders.from(config.headers ?? {});
+              headers.delete(resolvedOptions.accessTokenHeaderName);
+              config.headers = headers;
+              delete config.__tokenInjected;
+            }
+            config.__headersPrepared = false;
+
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            return replayRequest(config);
           }
-          config.__headersPrepared = false;
-
-          await new Promise((resolve) => setTimeout(resolve, delay));
-          return replayRequest(config);
+        } catch (policyError) {
+          // shouldRetry / retryDelay 编程错误：停止重试并进入 onError(request)
+          return rejectWithError(policyError, 'request');
         }
       }
 

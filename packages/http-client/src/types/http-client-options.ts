@@ -60,6 +60,8 @@ export interface RetryPolicy {
   /**
    * 计算重试延迟（毫秒）。
    * 默认：指数退避，公式 `1000 * 2^retryCount`，上限 30 秒。
+   * 返回非有限数（NaN/Infinity）或负数时，按 0ms 处理。
+   * shouldRetry / retryDelay 抛错会停止重试，并进入 onError({ type: "request" })。
    */
   retryDelay?: (retryCount: number) => number;
 }
@@ -167,7 +169,9 @@ export interface HttpClientOptions<T extends AccessTokenResult = AccessTokenResu
 
   /**
    * 自定义刷新逻辑，返回类型必须与 getAccessToken 一致。
-   * 返回 AccessTokenDetail 时可携带新的过期时间，避免后续请求因旧过期时间重复触发刷新。
+   *
+   * 库不缓存 token。若返回 AccessTokenDetail，业务必须把新 token / expiresAt
+   * 写回 getAccessToken 使用的数据源，后续请求才会读到新过期时间。
    */
   refreshAccessToken?: () => T | Promise<T>;
 
@@ -196,8 +200,14 @@ export interface HttpClientOptions<T extends AccessTokenResult = AccessTokenResu
 
   /**
    * 外部传入的 TokenRefreshManager 实例。
-   * 用于多个客户端共享同一套 token 刷新逻辑。
+   * 用于多个客户端共享同一鉴权域的 refresh / 冷却状态。
    * 不传则自动创建独立实例。
+   *
+   * 共享 manager 时：
+   * - 一次合并 refresh 事务的鉴权失败只会触发一次 onAuthFailure
+   * - 使用发起该次 refresh 的 client 回调
+   * - 建议共享 client 使用同一 token 数据源与等价 logout 行为
+   * - 外部 manager 的 cooldown 由构造参数决定；client 的 refreshCooldownMs 不会回写已有 manager
    */
   refreshManager?: TokenRefreshManager;
 
@@ -217,6 +227,7 @@ export interface HttpClientOptions<T extends AccessTokenResult = AccessTokenResu
    * 业务响应拦截器。
    * - 返回 void：继续正常流程（表示成功）
    * - 返回 Error：抛出错误（表示业务失败）
+   * - throw Error / 非 Error：与返回 Error 一样，统一进入 onError({ type: "request" })
    * - 返回完整 AxiosResponse 形态：用新响应替换原响应，不会二次触发 onBusinessResponse
    * - 可以是 async
    */

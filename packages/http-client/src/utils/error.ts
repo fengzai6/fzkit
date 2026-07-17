@@ -59,6 +59,21 @@ export const cloneError = (error: unknown): unknown => {
         error as Error & { cause?: unknown }
       ).cause;
     }
+
+    // 保留 onError 替换错误上的自定义字段（如 code/meta）
+    for (const key of Object.keys(error)) {
+      if (key === "name" || key === "message" || key === "stack" || key === "cause") {
+        continue;
+      }
+      try {
+        (forked as Error & Record<string, unknown>)[key] = (
+          error as Error & Record<string, unknown>
+        )[key];
+      } catch {
+        // ignore non-writable properties
+      }
+    }
+
     return forked;
   }
 
