@@ -29,7 +29,9 @@
 - [x] README 改成 npm 用户视角
 - [x] 增加 LICENSE（MIT）
 - [x] 决定发布渠道：npm public
+- [x] 配置 npm package metadata、prepack 校验与 tag 发布 workflow
 - [ ] 发布 `fzkit@0.1.0`
+- [ ] 首次发布后配置 npm Trusted Publisher
 
 ### 3. 业务仓库切换
 
@@ -40,7 +42,7 @@
 ### 4. monorepo 基建
 
 - [ ] 根 README 完善（愿景、包列表、贡献方式）
-- [ ] CI workflow（test/build）
+- [x] CI workflow（install/type-check/test/build/package check）
 - [ ] 统一 package 模板（scripts、exports、publishConfig）
 - [ ] changelog / release 流程（changeset 可选）
 

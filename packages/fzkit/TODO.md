@@ -14,13 +14,15 @@
 - [x] 明确 public API 导出清单，隐藏内部工具（或标记 `@internal`）
 - [x] 重写 README 为开源包文档（安装、快速开始、API、FAQ）
 - [x] 补 LICENSE（MIT）
-- [ ] 配置 npm publish（首次手动发布，后续 Trusted Publishing）
+- [x] 配置 npm publish（public registry、prepack、tag workflow）
+- [ ] 首次手动发布 `fzkit@0.1.0`
+- [ ] 首次发布后配置 npm Trusted Publisher
 
 ## P1 — 首版质量
 
 - [x] 增加 `tsdown` 构建校验与 `files` 白名单检查
 - [ ] 增加 changeset 或简单 version 脚本
-- [ ] CI：install + test + build + type-check
+- [x] CI：install + test + build + type-check + package check
 - [ ] 示例：`examples/basic` 最小用法
 - [ ] 文档补齐：refresh 失败语义、dedupe 语义、skip exact/prefix
 - [ ] 确认 peerDependency 范围（axios ^1.7）
