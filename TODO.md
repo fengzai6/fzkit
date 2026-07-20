@@ -25,7 +25,6 @@
 ### 2. 包可发布
 
 - [x] 清理 public API（只导出稳定入口）
-- [ ] 移除 axios 全局类型污染（`declare module "axios"`）
 - [x] README 改成 npm 用户视角
 - [x] 增加 LICENSE（MIT）
 - [x] 决定发布渠道：npm public
@@ -46,7 +45,11 @@
 - [ ] 统一 package 模板（scripts、exports、publishConfig）
 - [ ] changelog / release 流程（changeset 可选）
 
-### 5. 后续沉淀候选
+### 5. 首版后优化
+
+- [ ] 移除 axios 全局类型污染（`declare module "axios"`）；`0.1.0` 暂时保留现状
+
+### 6. 后续沉淀候选
 
 - [ ] auth token storage adapter
 - [ ] request hooks（TanStack Query helpers）

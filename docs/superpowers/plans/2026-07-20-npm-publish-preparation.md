@@ -17,7 +17,7 @@
 - `axios` 继续是 `^1.7.0` peer dependency，不新增依赖。
 - npm 包只允许包含 `dist/`、`README.md`、`LICENSE` 和 npm 自动包含的 `package.json`。
 - 本次不引入 Changesets，不执行真实 `npm publish`。
-- 现有“移除 axios 全局 `declare module` 类型污染”待办保持不变，不在本任务中修改其行为或类型设计。
+- `0.1.0` 暂时保留 axios 全局 `declare module` 类型扩展，将移除类型污染作为首版后的独立优化；本任务不修改其行为或类型设计。
 - 不修改或生成手写 `.d.ts` 文件；声明文件只由 tsdown 构建生成。
 
 ## File Map
@@ -647,7 +647,7 @@ yarn workspace fzkit build
 yarn workspace fzkit check:package
 ```
 
-`TODO.md` 和 `packages/fzkit/TODO.md` 只记录最终决策：npm 公共单包名为 `fzkit`，HTTP Client 完整 API 使用 `fzkit/http-client`，npm publish 配置完成后仍保留“实际发布 `fzkit@0.1.0`”为未完成项。不要把现有 axios 类型污染待办标记为完成。
+`TODO.md` 和 `packages/fzkit/TODO.md` 只记录最终决策：npm 公共单包名为 `fzkit`，HTTP Client 完整 API 使用 `fzkit/http-client`，npm publish 配置完成后仍保留“实际发布 `fzkit@0.1.0`”为未完成项。axios 类型污染作为首版后的独立优化，不再阻塞 `0.1.0`。
 
 `packages/fzkit/tests/README.md` 中 workspace 命令统一改为 `yarn workspace fzkit ...`。
 
@@ -828,9 +828,9 @@ git commit -m "ci: prepare fzkit npm publishing"
 完成后向用户明确报告以下后续顺序，不在本任务中运行命令：
 
 ```text
-1. 处理仍未完成的发布前业务/类型待办，例如 axios 全局类型污染。
-2. 确认 npm 登录账号和 fzkit 包名仍可发布。
-3. 单独确认后，在 packages/fzkit 执行首次 npm publish --access public。
-4. 在 npm 配置 Trusted Publisher。
-5. 后续版本更新 package version，创建匹配的 vX.Y.Z tag，由 workflow 自动发布。
+1. 确认 npm 登录账号和 fzkit 包名仍可发布。
+2. 单独确认后，在 packages/fzkit 执行首次 npm publish --access public。
+3. 在 npm 配置 Trusted Publisher。
+4. 后续版本更新 package version，创建匹配的 vX.Y.Z tag，由 workflow 自动发布。
+5. 首版后单独处理 axios 全局类型污染。
 ```

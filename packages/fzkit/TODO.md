@@ -10,7 +10,6 @@
 
 - [x] 安装依赖并跑通 `yarn test`
 - [x] 跑通 `yarn build`（产出 `dist` ESM/CJS/d.ts）
-- [ ] 去掉全局 `declare module "axios"`，改为包内品牌类型（避免污染消费方 axios 类型）
 - [x] 明确 public API 导出清单，隐藏内部工具（或标记 `@internal`）
 - [x] 重写 README 为开源包文档（安装、快速开始、API、FAQ）
 - [x] 补 LICENSE（MIT）
@@ -20,6 +19,7 @@
 
 ## P1 — 首版质量
 
+- [ ] 去掉全局 `declare module "axios"`，改为包内品牌类型；`0.1.0` 暂时保留现状
 - [x] 增加 `tsdown` 构建校验与 `files` 白名单检查
 - [ ] 增加 changeset 或简单 version 脚本
 - [x] CI：install + test + build + type-check + package check
