@@ -7,7 +7,7 @@
   "author": "fengzai6",
   "repository": {
     "type": "git",
-    "url": "https://github.com/fengzai6/fzkit.git",
+    "url": "git+https://github.com/fengzai6/fzkit.git",
     "directory": "packages/fzkit"
   },
   "homepage": "https://github.com/fengzai6/fzkit/tree/main/packages/fzkit",
