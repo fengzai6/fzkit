@@ -1,5 +1,5 @@
 {
-  "name": "@fzkit/http-client",
+  "name": "fzkit",
   "version": "0.1.0",
   "description": "Axios HTTP client factory with token injection, refresh, retry and in-flight dedupe",
   "type": "module",
@@ -8,9 +8,9 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/fengzai6/fzkit.git",
-    "directory": "packages/http-client"
+    "directory": "packages/fzkit"
   },
-  "homepage": "https://github.com/fengzai6/fzkit/tree/main/packages/http-client",
+  "homepage": "https://github.com/fengzai6/fzkit/tree/main/packages/fzkit",
   "bugs": {
     "url": "https://github.com/fengzai6/fzkit/issues"
   },
@@ -33,6 +33,16 @@
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
       }
+    },
+    "./http-client": {
+      "import": {
+        "types": "./dist/http-client/index.d.mts",
+        "default": "./dist/http-client/index.mjs"
+      },
+      "require": {
+        "types": "./dist/http-client/index.d.cts",
+        "default": "./dist/http-client/index.cjs"
+      }
     }
   },
   "main": "./dist/index.cjs",
@@ -44,13 +54,14 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsdown src/index.ts --format esm,cjs",
-    "dev": "tsdown src/index.ts --format esm,cjs --watch",
+    "build": "tsdown",
+    "dev": "tsdown --watch",
     "test": "vitest run",
     "test:watch": "vitest",
     "type-check": "tsc -p tsconfig.json --noEmit",
     "lint": "tsc -p tsconfig.json --noEmit",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "prepack": "yarn build"
   },
   "peerDependencies": {
     "axios": "^1.7.0"
@@ -62,6 +73,7 @@
     "vitest": "^3.2.7"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }

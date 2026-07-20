@@ -251,7 +251,7 @@ describe('createHttpClient / auth-refresh', () => {
   it('多个客户端共享 TokenRefreshManager 时只刷新一次', async () => {
     const tokenStore = createTokenStore('old-access', 'old-refresh');
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
-    const { TokenRefreshManager } = await import('../../src/token-refresh-manager');
+    const { TokenRefreshManager } = await import('../../src/http-client/token-refresh-manager');
     const sharedManager = new TokenRefreshManager(15000);
 
     const http1 = createHttpClient({

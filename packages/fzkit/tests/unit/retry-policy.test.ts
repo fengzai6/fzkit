@@ -4,7 +4,7 @@ import {
   defaultShouldRetry,
   defaultRetryDelay,
   resolveRetryPolicy,
-} from "../../src/utils/refresh";
+} from "../../src/http-client/utils/refresh";
 
 const makeAxiosError = (
   options: { status?: number; response?: boolean } = {},

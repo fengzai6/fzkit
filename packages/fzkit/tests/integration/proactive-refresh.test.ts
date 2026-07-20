@@ -1,7 +1,7 @@
 import axios from "axios";
 import { describe, expect, it, vi } from "vitest";
 import { createHttpClient } from "../../src";
-import type { AccessTokenResult } from "../../src/types/token";
+import type { AccessTokenResult } from "../../src/http-client/types/token";
 import {
   getHeader,
   queueCustomHandler,

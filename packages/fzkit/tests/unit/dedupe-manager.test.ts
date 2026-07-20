@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DedupeManager } from "../../src/dedupe-manager";
+import { DedupeManager } from "../../src/http-client/dedupe-manager";
 
 describe("DedupeManager", () => {
   describe("defaultGenerateKey / stableSerialize", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { normalizeError, invokeOnError, cloneError } from "../../src/utils/error";
+import { normalizeError, invokeOnError, cloneError } from "../../src/http-client/utils/error";
 
 describe("normalizeError", () => {
   it("Error 实例直接返回", () => {

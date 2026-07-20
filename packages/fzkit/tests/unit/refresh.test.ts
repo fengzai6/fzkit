@@ -1,8 +1,8 @@
 import type { InternalAxiosRequestConfig } from 'axios';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { RequestRetryState } from '../../src/types/common';
-import { defaultIsRefreshFailure, shouldSkipRefresh } from '../../src/utils/refresh';
+import { RequestRetryState } from '../../src/http-client/types/common';
+import { defaultIsRefreshFailure, shouldSkipRefresh } from '../../src/http-client/utils/refresh';
 
 const createRequestConfig = (
   config: Partial<InternalAxiosRequestConfig & RequestRetryState> = {}
