@@ -61,6 +61,7 @@
     "type-check": "tsc -p tsconfig.json --noEmit",
     "lint": "tsc -p tsconfig.json --noEmit",
     "clean": "rm -rf dist",
+    "check:package": "node scripts/check-package.mjs",
     "prepack": "yarn build"
   },
   "peerDependencies": {
