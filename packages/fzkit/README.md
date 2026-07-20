@@ -1,4 +1,4 @@
-# @fzkit/http-client
+# fzkit / HTTP Client
 
 基于 `axios` 的 HTTP 客户端工厂。帮你统一处理：
 
@@ -15,13 +15,13 @@
 
 ```bash
 # npm
-npm install @fzkit/http-client axios
+npm install fzkit axios
 
 # yarn
-yarn add @fzkit/http-client axios
+yarn add fzkit axios
 
 # pnpm
-pnpm add @fzkit/http-client axios
+pnpm add fzkit axios
 ```
 
 `axios` 是 peer dependency，需要由业务项目自行安装（`^1.7.0`）。
@@ -30,7 +30,7 @@ pnpm add @fzkit/http-client axios
 
 ```ts
 import axios from "axios";
-import { createHttpClient } from "@fzkit/http-client";
+import { createHttpClient } from "fzkit";
 
 const http = createHttpClient({
   axiosConfig: {
@@ -97,7 +97,7 @@ import {
   type BusinessResponseResult,
   type ErrorContext,
   type ErrorMessages,
-} from "@fzkit/http-client";
+} from "fzkit/http-client";
 ```
 
 | 导出 | 说明 |
@@ -168,7 +168,7 @@ const http = createHttpClient({
 - `refreshAccessToken` 返回空 token → 按鉴权失败处理（不进冷却、不重试原请求）
 
 ```ts
-import { createHttpClient, TokenRefreshManager } from "@fzkit/http-client";
+import { createHttpClient, TokenRefreshManager } from "fzkit/http-client";
 
 const sharedManager = new TokenRefreshManager(15_000);
 
@@ -360,7 +360,7 @@ await http.get("/profile", {
 ## 测试
 
 ```bash
-yarn workspace @fzkit/http-client test
+yarn workspace fzkit test
 ```
 
 测试分层与覆盖说明见 [`tests/README.md`](./tests/README.md)。

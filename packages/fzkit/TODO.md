@@ -1,4 +1,4 @@
-# @fzkit/http-client 待办
+# fzkit / HTTP Client 待办
 
 ## 当前状态
 
@@ -14,11 +14,11 @@
 - [x] 明确 public API 导出清单，隐藏内部工具（或标记 `@internal`）
 - [x] 重写 README 为开源包文档（安装、快速开始、API、FAQ）
 - [x] 补 LICENSE（MIT）
-- [ ] 配置 npm publish（`npm login` / GitHub Packages 二选一）
+- [ ] 配置 npm publish（首次手动发布，后续 Trusted Publishing）
 
 ## P1 — 首版质量
 
-- [ ] 增加 `tsdown` 构建校验与 `files` 白名单检查
+- [x] 增加 `tsdown` 构建校验与 `files` 白名单检查
 - [ ] 增加 changeset 或简单 version 脚本
 - [ ] CI：install + test + build + type-check
 - [ ] 示例：`examples/basic` 最小用法

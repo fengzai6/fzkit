@@ -6,14 +6,15 @@
 
 | Package | Description | Status |
 | --- | --- | --- |
-| [`@fzkit/http-client`](./packages/http-client) | Axios HTTP client factory with auth refresh / retry / dedupe | migrating |
+| [`fzkit`](./packages/fzkit) | TypeScript utilities; currently includes HTTP client auth refresh / retry / dedupe | preparing release |
 
 ## Development
 
 ```bash
 yarn install
-yarn workspace @fzkit/http-client test
-yarn workspace @fzkit/http-client build
+yarn workspace fzkit test
+yarn workspace fzkit build
+yarn workspace fzkit check:package
 ```
 
 ## Roadmap

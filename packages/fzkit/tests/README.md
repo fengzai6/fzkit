@@ -1,12 +1,12 @@
-# `@fzkit/http-client` 测试说明
+# `fzkit/http-client` 测试说明
 
 本目录按 **unit / integration** 分层组织测试。用户文档见上级 [`README.md`](../README.md)。
 
 ## 如何运行
 
 ```bash
-yarn workspace @fzkit/http-client test
-yarn workspace @fzkit/http-client test:watch
+yarn workspace fzkit test
+yarn workspace fzkit test:watch
 ```
 
 ## 测试基建原则
