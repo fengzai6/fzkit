@@ -79,7 +79,12 @@ console.log(profile.data);
    成功返回 `AxiosResponse`；失败默认透传 `AxiosError`。
 
 3. **鉴权失败与瞬时失败分离**  
-   只有 refresh 鉴权失败、空 token、或登录过期才会走 `onAuthFailure`。  
+   以下情况会走 `onAuthFailure`：
+   - 未启用刷新时，业务请求命中 `unauthorizedStatusCode`
+   - refresh 鉴权失败（`isRefreshFailure`）
+   - `refreshAccessToken` 返回空 token
+   - 冷却期内拿不到可用 access token
+   “已启用刷新，且最新 token 下业务仍 401 / 业务刷新条件仍命中”只失败该请求，不登出。  
    网络错误 / 5xx 默认不登出。
 
 ## Public API
@@ -154,8 +159,8 @@ const http = createHttpClient({
 | --- | --- | --- |
 | `refreshAccessToken` | - | 刷新逻辑，返回类型与 `getAccessToken` 一致 |
 | `shouldRefreshByResponse` | `() => false` | 通过业务响应判断是否需要刷新 |
-| `refreshCooldownMs` | `15000` | 刷新成功后的冷却期，冷却内 401 跳过刷新、直接用新 token 重试 |
-| `refreshManager` | 内部实例 | 多客户端共享刷新状态 |
+| `refreshCooldownMs` | `15000` | 刷新成功后的冷却期；与 `refreshManager` **互斥** |
+| `refreshManager` | 内部实例 | 多客户端共享刷新状态；与 `refreshCooldownMs` **互斥**，冷却在 `new TokenRefreshManager(ms)` 配置 |
 | `unauthorizedStatusCode` | `401` | 触发刷新流程的 HTTP 状态码 |
 | `refreshFailureCodes` | `[]` | 仅用于 refresh 失败判定的业务 code |
 | `isRefreshFailure` | 内置默认 | 判断 refresh 是否已到需要登出的程度 |
@@ -284,7 +289,10 @@ const http = createHttpClient({
    - `onBusinessResponse` 处理业务响应
    - 返回原始 `AxiosResponse`
 4. 失败响应：
-   - 命中 `unauthorizedStatusCode` 且启用刷新 → refresh 后重放
+   - 命中 `unauthorizedStatusCode` 且启用刷新：
+     - 若请求 token 已落后于 store → 直接用最新 token 重试一次
+     - 否则 refresh 后重放一次
+     - 已用最新 token 仍 401 → 只失败该请求，不 `onAuthFailure`
    - 命中 `unauthorizedStatusCode` 且未启用刷新 → `onAuthFailure`
    - 其他错误再走 `retryPolicy`
 5. refresh 失败：
@@ -299,14 +307,16 @@ const http = createHttpClient({
 
 ### 2. refresh 返回 400 会自动登出吗？
 
-默认不会。只有：
+默认不会。只有这些情况会走 `onAuthFailure`：
 
+- 未启用刷新（未传 `refreshAccessToken`）时，业务请求命中 `unauthorizedStatusCode`
 - refresh 返回 `unauthorizedStatusCode`（默认 401）
 - 或命中 `refreshFailureCodes`
 - 或 `refreshAccessToken` 返回空 token
 - 或你自定义的 `isRefreshFailure` 返回 `true`
+- 或冷却期内拿不到可用 access token
 
-才会走 `onAuthFailure`。
+若已启用刷新，业务请求在“最新 token”下仍 401，只失败该请求，不登出。
 
 如果你们后端用业务 code 表示 refresh token 失效，推荐：
 
@@ -334,7 +344,8 @@ refreshFailureCodes: [1001002],
 - 一次合并 refresh 事务的鉴权失败只会触发一次 `onAuthFailure`
 - 使用发起该次 refresh 的 client 回调
 - 建议所有共享 client 使用同一 token 数据源与等价 logout 行为
-- 外部 manager 的冷却由构造参数决定；client 的 `refreshCooldownMs` 不会回写已有 manager
+- `refreshManager` 与 `refreshCooldownMs` 互斥；共享时冷却只能在 `new TokenRefreshManager(ms)` 配置
+- 某个服务在最新 token 下仍持续 401 时，只会失败该服务请求，不会拖垮其他服务，也不会无限 refresh
 
 ### 6. 请求级如何临时关闭 dedupe？
 

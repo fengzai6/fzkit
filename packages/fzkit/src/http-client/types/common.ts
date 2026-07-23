@@ -6,8 +6,8 @@ import type { AxiosResponse } from 'axios';
  * @internal
  */
 export interface RequestRetryState {
-  /** token 刷新重试标记 */
-  _retry?: boolean;
+  /** 鉴权恢复重试标记：已用最新 token 重试过一次 */
+  __authRetried?: boolean;
   /** 通用重试计数 */
   __retryCount?: number;
   /** 内部标记：请求 headers 已完成注入，避免 dedupe / interceptor 重复处理 */
@@ -17,6 +17,11 @@ export interface RequestRetryState {
    * 通用重试时据此清除旧 token，以便重新 getAccessToken。
    */
   __tokenInjected?: boolean;
+  /**
+   * 内部记录：本次请求实际使用的 access token 原文（不含前缀）。
+   * 用于判断 401 时 token 是否已落后于 store，避免误触发 refresh。
+   */
+  __accessTokenUsed?: string;
   /**
    * 内部快照：headersProvider 本次返回值。
    * 仅用于 dedupe key，不含调用方显式 headers / 工厂 token 注入。

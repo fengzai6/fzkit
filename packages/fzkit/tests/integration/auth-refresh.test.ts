@@ -216,7 +216,7 @@ describe('createHttpClient / auth-refresh', () => {
     expect(tokenStore.getRefreshToken).not.toHaveBeenCalled();
   });
 
-  it('重试后的请求再次返回 401 时会停止重试并退出登录', async () => {
+  it('重试后的请求再次返回 401 时只失败该请求，不退出登录', async () => {
     const onAuthFailure = vi.fn(async () => {});
     const tokenStore = createTokenStore('old-access', 'old-refresh');
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
@@ -240,12 +240,71 @@ describe('createHttpClient / auth-refresh', () => {
     queueAxiosError({ status: 401, data: { message: 'still unauthorized' } });
 
     await expect(http.get('/profile')).rejects.toMatchObject({
-      name: 'Error',
-      message: 'Login session has expired',
+      isAxiosError: true,
+      response: { status: 401, data: { message: 'still unauthorized' } },
     });
 
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
-    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
+  it('共享 TokenRefreshManager 时，永久 401 的服务不会拖垮正常服务，也不会无限 refresh', async () => {
+    const tokenStore = createTokenStore('old-access', 'old-refresh');
+    const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
+    const onAuthFailure = vi.fn(async () => {});
+    const { TokenRefreshManager } = await import('../../src/http-client/token-refresh-manager');
+    const sharedManager = new TokenRefreshManager(15000);
+
+    const rejectedHttp = createHttpClient({
+      axiosConfig: { baseURL: '/rejected' },
+      getAccessToken: tokenStore.getAccessToken,
+      refreshAccessToken,
+      refreshManager: sharedManager,
+      onAuthFailure,
+    });
+
+    const healthyHttp = createHttpClient({
+      axiosConfig: { baseURL: '/healthy' },
+      getAccessToken: tokenStore.getAccessToken,
+      refreshAccessToken,
+      refreshManager: sharedManager,
+      onAuthFailure,
+    });
+
+    // 永久拒绝服务：首次 401 -> refresh -> 重试仍 401
+    queueAxiosError({ status: 401, data: { message: 'service rejects token' } });
+    queueResponse({
+      status: 200,
+      data: { accessToken: 'new-access', refreshToken: 'new-refresh' },
+    });
+    queueAxiosError({ status: 401, data: { message: 'service still rejects' } });
+
+    await expect(rejectedHttp.get('/forbidden')).rejects.toMatchObject({
+      isAxiosError: true,
+      response: { status: 401, data: { message: 'service still rejects' } },
+    });
+
+    // 冷却期内该服务再次 401：跳过 refresh，用最新 token 重试一次后失败
+    queueAxiosError({ status: 401, data: { message: 'service rejects again' } });
+    queueAxiosError({ status: 401, data: { message: 'service rejects again after retry' } });
+
+    await expect(rejectedHttp.get('/forbidden-again')).rejects.toMatchObject({
+      isAxiosError: true,
+      response: { status: 401 },
+    });
+
+    // 正常服务在共享 manager 下仍可工作，且不触发登出
+    queueCustomHandler(async (config) => ({
+      status: 200,
+      data: { ok: true, auth: getHeader(config.headers, 'Authorization') },
+      config,
+    }));
+
+    const healthy = await healthyHttp.get('/profile');
+
+    expect(healthy.data).toEqual({ ok: true, auth: 'Bearer new-access' });
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
   });
 
   it('多个客户端共享 TokenRefreshManager 时只刷新一次', async () => {

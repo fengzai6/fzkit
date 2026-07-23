@@ -79,7 +79,7 @@ describe("adversarial / auth-edge", () => {
     expect(onAuthFailure).not.toHaveBeenCalled();
   });
 
-  it("refresh 成功后业务重放再次命中 shouldRefreshByResponse 会 loginExpired", async () => {
+  it("refresh 成功后业务重放再次命中 shouldRefreshByResponse 只失败该请求", async () => {
     const tokenStore = createTokenStore("old-access", "old-refresh");
     const onAuthFailure = vi.fn(async () => {});
     const http = createHttpClient({
@@ -99,9 +99,9 @@ describe("adversarial / auth-edge", () => {
     });
     queueResponse({ status: 200, data: { code: 40101 } });
     await expect(http.get("/profile")).rejects.toMatchObject({
-      message: "Login session has expired",
+      message: "Request failed with status code 401",
     });
-    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
   });
 
   it("accessTokenHeaderName 小写时，调用方显式同名头不被覆盖", async () => {
@@ -209,10 +209,11 @@ describe("adversarial / auth-edge", () => {
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
   });
 
-  it("共享 manager 时不同 client 的 refreshCooldownMs 不影响已注入 manager 的冷却", async () => {
+  it("共享 manager 时冷却由 manager 构造参数决定", async () => {
     vi.useFakeTimers();
     const tokenStore = createTokenStore("old-access", "old-refresh");
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
+    // 冷却只能在 manager 构造时配置，不可再传 refreshCooldownMs
     const shared = new TokenRefreshManager(15_000);
 
     const http1 = createHttpClient({
@@ -220,14 +221,12 @@ describe("adversarial / auth-edge", () => {
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: shared,
-      refreshCooldownMs: 1_000,
     });
     const http2 = createHttpClient({
       axiosConfig: { baseURL: "/api2" },
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: shared,
-      refreshCooldownMs: 60_000,
     });
 
     queueAxiosError({ status: 401 });

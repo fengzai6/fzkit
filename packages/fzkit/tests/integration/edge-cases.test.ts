@@ -222,9 +222,10 @@ describe("createHttpClient edge cases", () => {
     expect(tokenStore.setAccessToken).not.toHaveBeenCalled();
   });
 
-  it("重试后的业务响应再次命中刷新条件时会停止重试并退出登录", async () => {
+  it("重试后的业务响应再次命中刷新条件时只失败该请求，不退出登录", async () => {
     const tokenStore = createTokenStore("old-access", "old-refresh");
     const onAuthFailure = vi.fn(async () => {});
+    const onError = vi.fn();
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
 
     const http = createHttpClient({
@@ -233,6 +234,7 @@ describe("createHttpClient edge cases", () => {
       },
       getAccessToken: tokenStore.getAccessToken,
       onAuthFailure,
+      onError,
       refreshAccessToken,
       shouldRefreshByResponse: (response) => {
         const data = response.data as { code?: number };
@@ -257,14 +259,19 @@ describe("createHttpClient edge cases", () => {
     });
 
     await expect(http.get("/profile")).rejects.toMatchObject({
-      name: "Error",
-      message: "Login session has expired",
+      isAxiosError: true,
+      message: "Request failed with status code 401",
+      response: { status: 401 },
     });
 
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
     expect(tokenStore.setAccessToken).toHaveBeenCalledTimes(1);
     expect(tokenStore.setRefreshToken).toHaveBeenCalledWith("new-refresh");
-    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Request failed with status code 401" }),
+      { type: "request" },
+    );
   });
 
   it("refresh 进行中时新来的 401 请求会复用同一次 refresh", async () => {
@@ -293,7 +300,7 @@ describe("createHttpClient edge cases", () => {
     });
 
     queueMatchedHandler(
-      (config) => config.url === "/profile" && !(config as any)._retry,
+      (config) => config.url === "/profile" && !(config as any).__authRetried,
       async (config) => {
         const error = new Error("unauthorized") as Error & {
           config: any;
@@ -313,7 +320,7 @@ describe("createHttpClient edge cases", () => {
       },
     );
     queueMatchedHandler(
-      (config) => config.url === "/me" && !(config as any)._retry,
+      (config) => config.url === "/me" && !(config as any).__authRetried,
       async (config) => {
         const error = new Error("unauthorized") as Error & {
           config: any;
@@ -352,14 +359,14 @@ describe("createHttpClient edge cases", () => {
     const retriedAuthorizations: string[] = [];
 
     queueMatchedHandler(
-      (config) => config.url === "/profile" && !!(config as any)._retry,
+      (config) => config.url === "/profile" && !!(config as any).__authRetried,
       async (config) => {
         retriedAuthorizations.push(getHeader(config.headers, "Authorization") ?? "");
         return { status: 200, data: { ok: "first" }, config };
       },
     );
     queueMatchedHandler(
-      (config) => config.url === "/me" && !!(config as any)._retry,
+      (config) => config.url === "/me" && !!(config as any).__authRetried,
       async (config) => {
         retriedAuthorizations.push(getHeader(config.headers, "Authorization") ?? "");
         return { status: 200, data: { ok: "second" }, config };

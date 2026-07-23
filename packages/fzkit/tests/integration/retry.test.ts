@@ -177,7 +177,7 @@ describe('createHttpClient / retry', () => {
         }
       );
       queueMatchedHandler(
-        (config) => config.url === '/refresh-trigger' && !(config as any)._retry,
+        (config) => config.url === '/refresh-trigger' && !(config as any).__authRetried,
         async () => {
           throw { status: 401, data: { message: 'unauthorized' } };
         }
@@ -194,7 +194,7 @@ describe('createHttpClient / retry', () => {
         })
       );
       queueMatchedHandler(
-        (config) => config.url === '/refresh-trigger' && !!(config as any)._retry,
+        (config) => config.url === '/refresh-trigger' && !!(config as any).__authRetried,
         async (config) => ({ status: 200, data: { ok: true }, config })
       );
       queueMatchedHandler(

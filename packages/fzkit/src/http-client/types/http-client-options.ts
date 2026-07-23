@@ -67,12 +67,47 @@ export interface RetryPolicy {
 }
 
 /**
+ * refresh 冷却配置：二选一，不可同时传。
+ * - 仅传 refreshCooldownMs：工厂内部创建 TokenRefreshManager
+ * - 仅传 refreshManager：使用外部共享 manager（冷却由其构造参数决定）
+ */
+type HttpClientRefreshControl =
+  | {
+      /**
+       * 刷新 token 后的冷却期（毫秒）。
+       * 在冷却期内收到的 401 请求会跳过刷新，直接使用新 token 重试。
+       * 用于处理刷新完成后，旧请求陆续返回 401 的并发场景。
+       * 默认 15000（15 秒）。
+       *
+       * 与 `refreshManager` 互斥；传外部 manager 时请在 `new TokenRefreshManager(ms)` 中配置冷却。
+       */
+      refreshCooldownMs?: number;
+      refreshManager?: never;
+    }
+  | {
+      refreshCooldownMs?: never;
+      /**
+       * 外部传入的 TokenRefreshManager 实例。
+       * 用于多个客户端共享同一鉴权域的 refresh / 冷却状态。
+       * 不传则自动创建独立实例。
+       *
+       * 与 `refreshCooldownMs` 互斥；外部 manager 的 cooldown 由构造参数决定。
+       *
+       * 共享 manager 时：
+       * - 一次合并 refresh 事务的鉴权失败只会触发一次 onAuthFailure
+       * - 使用发起该次 refresh 的 client 回调
+       * - 建议共享 client 使用同一 token 数据源与等价 logout 行为
+       */
+      refreshManager?: TokenRefreshManager;
+    };
+
+/**
  * 创建 HTTP 客户端时可传入的配置。
  *
  * @typeParam T - getAccessToken / refreshAccessToken 的统一返回类型，
  *   默认为 `AccessTokenResult`。当 T 为 `AccessTokenDetail` 时启用主动刷新。
  */
-export interface HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> {
+export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> = {
   /**
    * 透传给 axios.create 的初始化配置。
    */
@@ -191,27 +226,6 @@ export interface HttpClientOptions<T extends AccessTokenResult = AccessTokenResu
   refreshBufferMs?: number;
 
   /**
-   * 刷新 token 后的冷却期（毫秒）。
-   * 在冷却期内收到的 401 请求会跳过刷新，直接使用新 token 重试。
-   * 用于处理刷新完成后，旧请求陆续返回 401 的并发场景。
-   * 默认 15000（15 秒）。
-   */
-  refreshCooldownMs?: number;
-
-  /**
-   * 外部传入的 TokenRefreshManager 实例。
-   * 用于多个客户端共享同一鉴权域的 refresh / 冷却状态。
-   * 不传则自动创建独立实例。
-   *
-   * 共享 manager 时：
-   * - 一次合并 refresh 事务的鉴权失败只会触发一次 onAuthFailure
-   * - 使用发起该次 refresh 的 client 回调
-   * - 建议共享 client 使用同一 token 数据源与等价 logout 行为
-   * - 外部 manager 的 cooldown 由构造参数决定；client 的 refreshCooldownMs 不会回写已有 manager
-   */
-  refreshManager?: TokenRefreshManager;
-
-  /**
    * 通过业务响应判断是否需要刷新 token。
    */
   shouldRefreshByResponse?: (response: AxiosResponse<unknown>) => boolean;
@@ -250,7 +264,7 @@ export interface HttpClientOptions<T extends AccessTokenResult = AccessTokenResu
     error: AxiosError | Error,
     context: ErrorContext
   ) => AxiosError | Error | void | Promise<AxiosError | Error | void>;
-}
+} & HttpClientRefreshControl;
 
 /**
  * 补齐默认值后的完整配置类型，仅供内部使用。

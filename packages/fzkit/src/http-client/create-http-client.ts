@@ -32,6 +32,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     ...options,
   };
 
+  // refreshManager 与 refreshCooldownMs 在类型上互斥；若运行时同时传入（如 JS/类型断言），以 refreshManager 为准
   const refreshManager =
     options.refreshManager ?? new TokenRefreshManager(options.refreshCooldownMs);
   const refreshEnabled = options.refreshAccessToken !== undefined;
@@ -119,23 +120,58 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     }
   };
 
-  const retryAfterRefresh = async (config: InternalAxiosRequestConfig & RequestRetryState) => {
-    if (config._retry) {
-      const authError = new Error(
-        resolvedOptions.errorMessages?.loginExpired ?? DEFAULT_MESSAGES.loginExpired
-      );
-      await handleAuthFailure(authError);
-      throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
+  const rejectUnauthorizedAfterLatestToken = async (
+    config: InternalAxiosRequestConfig & RequestRetryState,
+    originalError?: unknown
+  ) => {
+    // 已用最新 token 仍未通过：视为该请求/服务拒绝，不 refresh、不登出
+    if (originalError !== undefined) {
+      return rejectWithError(normalizeError(originalError), 'request');
     }
 
-    config._retry = true;
+    const unauthorizedError = new AxiosError(
+      `Request failed with status code ${resolvedOptions.unauthorizedStatusCode}`,
+      AxiosError.ERR_BAD_RESPONSE,
+      config,
+      { mock: false },
+      {
+        data: null,
+        status: resolvedOptions.unauthorizedStatusCode,
+        statusText: 'Unauthorized',
+        headers: {},
+        config,
+        request: { mock: false },
+      }
+    );
 
-    const refreshResult = await refreshAccessToken();
+    return rejectWithError(unauthorizedError, 'request');
+  };
 
-    // 冷却期内跳过刷新时重新获取 token，否则使用刷新结果
-    const tokenSource =
-      refreshResult === REFRESH_SKIPPED ? await resolvedOptions.getAccessToken() : refreshResult;
-    const { token } = normalizeTokenResult(tokenSource);
+  const retryAfterRefresh = async (
+    config: InternalAxiosRequestConfig & RequestRetryState,
+    originalError?: unknown
+  ) => {
+    if (config.__authRetried) {
+      return rejectUnauthorizedAfterLatestToken(config, originalError);
+    }
+
+    config.__authRetried = true;
+
+    const usedToken = config.__accessTokenUsed ?? '';
+    const latestFromStore = normalizeTokenResult(await resolvedOptions.getAccessToken()).token;
+
+    // store 已有更新 token，且与本次失败请求使用的 token 不同：直接用最新 token 重试，不触发 refresh
+    let token = '';
+    if (latestFromStore && usedToken && latestFromStore !== usedToken) {
+      token = latestFromStore;
+    } else {
+      const refreshResult = await refreshAccessToken();
+
+      // 冷却期内跳过刷新时重新获取 token，否则使用刷新结果
+      const tokenSource =
+        refreshResult === REFRESH_SKIPPED ? await resolvedOptions.getAccessToken() : refreshResult;
+      token = normalizeTokenResult(tokenSource).token;
+    }
 
     // 冷却跳过或刷新结果为空 token 时，不再重试原请求
     if (!token) {
@@ -152,6 +188,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       formatAccessToken(resolvedOptions.accessTokenPrefix, token)
     );
     config.headers = headers;
+    config.__accessTokenUsed = token;
     // 工厂写入的新 token，通用重试时可安全清除后重读 store
     config.__tokenInjected = true;
     // 重试需要重新跑 headersProvider / 请求准备逻辑
@@ -177,7 +214,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     // 先合并调用方 / headersProvider 的 headers，再做大小写无关的 token 判定
     const headers = AxiosHeaders.from(config.headers ?? {});
     // refresh 重试时已写入新 token：保留它，避免 headersProvider 用旧 Authorization 覆盖
-    const refreshedAuth = config._retry
+    const refreshedAuth = config.__authRetried
       ? headers.get(resolvedOptions.accessTokenHeaderName)
       : undefined;
 
@@ -221,6 +258,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
           resolvedOptions.accessTokenHeaderName,
           formatAccessToken(resolvedOptions.accessTokenPrefix, token)
         );
+        config.__accessTokenUsed = token;
         config.__tokenInjected = true;
       }
     }
@@ -299,7 +337,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
         }
 
         try {
-          return await retryAfterRefresh(config);
+          return await retryAfterRefresh(config, error);
         } catch (refreshError) {
           return Promise.reject(refreshError);
         }
@@ -328,6 +366,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
               headers.delete(resolvedOptions.accessTokenHeaderName);
               config.headers = headers;
               delete config.__tokenInjected;
+              delete config.__accessTokenUsed;
             }
             config.__headersPrepared = false;
 
