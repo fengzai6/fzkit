@@ -358,15 +358,18 @@ describe("createHttpClient edge cases", () => {
 
     const retriedAuthorizations: string[] = [];
 
+    const isAuthReplay = (config: any) =>
+      !!(config.__authRetried || config.__authStoreRetried);
+
     queueMatchedHandler(
-      (config) => config.url === "/profile" && !!(config as any).__authRetried,
+      (config) => config.url === "/profile" && isAuthReplay(config),
       async (config) => {
         retriedAuthorizations.push(getHeader(config.headers, "Authorization") ?? "");
         return { status: 200, data: { ok: "first" }, config };
       },
     );
     queueMatchedHandler(
-      (config) => config.url === "/me" && !!(config as any).__authRetried,
+      (config) => config.url === "/me" && isAuthReplay(config),
       async (config) => {
         retriedAuthorizations.push(getHeader(config.headers, "Authorization") ?? "");
         return { status: 200, data: { ok: "second" }, config };
@@ -609,4 +612,38 @@ describe("createHttpClient edge cases", () => {
       { type: "request" },
     );
   });
+
+
+  it("skipRefreshUrls 显式 undefined 应回退默认 []，401 时正常 refresh 而不崩溃", async () => {
+    const tokenStore = createTokenStore("old-access", "old-refresh");
+    const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
+    const onAuthFailure = vi.fn(async () => {});
+
+    const http = createHttpClient({
+      axiosConfig: { baseURL: "/api" },
+      getAccessToken: tokenStore.getAccessToken,
+      refreshAccessToken,
+      onAuthFailure,
+      // 模拟 {...defaults, ...user} 后出现 undefined 字段
+      skipRefreshUrls: undefined as unknown as string[],
+      refreshFailureCodes: undefined as unknown as number[],
+    });
+
+    queueAxiosError({ status: 401, data: { message: "unauthorized" } });
+    queueResponse({
+      status: 200,
+      data: { accessToken: "new-access", refreshToken: "new-refresh" },
+    });
+    queueCustomHandler(async (config) => ({
+      status: 200,
+      data: { ok: true, auth: getHeader(config.headers, "Authorization") },
+      config,
+    }));
+
+    const response = await http.get("/profile");
+    expect(response.data).toEqual({ ok: true, auth: "Bearer new-access" });
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
 });

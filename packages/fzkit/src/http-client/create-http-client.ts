@@ -10,11 +10,16 @@ import type { AccessTokenResult } from './types/token';
 import { cloneDeep } from './utils/common';
 import { cloneError, invokeOnError, normalizeError } from './utils/error';
 import { defaultIsRefreshFailure, resolveRetryPolicy, shouldSkipRefresh } from './utils/refresh';
-import { formatAccessToken, isTokenExpiringSoon, normalizeTokenResult } from './utils/token';
+import { extractBareAccessToken, formatAccessToken, isTokenExpiringSoon, normalizeTokenResult } from './utils/token';
 
 export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult>(
   options: HttpClientOptions<T>
 ): AxiosInstance => {
+  // 过滤显式 undefined，避免 {...defaults, ...user} 覆盖默认值
+  const definedOptions = Object.fromEntries(
+    Object.entries(options).filter(([, value]) => value !== undefined)
+  ) as HttpClientOptions<T>;
+
   const resolvedOptions: ResolvedHttpClientOptions<T> = {
     accessTokenHeaderName: 'Authorization',
     accessTokenPrefix: 'Bearer',
@@ -29,7 +34,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     skipRefreshUrls: [],
     refreshBufferMs: DEFAULT_REFRESH_BUFFER_MS,
     shouldRefreshByResponse: () => false,
-    ...options,
+    ...definedOptions,
   };
 
   // refreshManager 与 refreshCooldownMs 在类型上互斥；若运行时同时传入（如 JS/类型断言），以 refreshManager 为准
@@ -151,20 +156,28 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     config: InternalAxiosRequestConfig & RequestRetryState,
     originalError?: unknown
   ) => {
+    // 已 refresh 重放过仍失败：结束，不登出
     if (config.__authRetried) {
       return rejectUnauthorizedAfterLatestToken(config, originalError);
     }
 
-    config.__authRetried = true;
-
     const usedToken = config.__accessTokenUsed ?? '';
     const latestFromStore = normalizeTokenResult(await resolvedOptions.getAccessToken()).token;
 
-    // store 已有更新 token，且与本次失败请求使用的 token 不同：直接用最新 token 重试，不触发 refresh
+    // store 与“实际发出 token”不同：先用 store 最新值直重试一次（不 refresh）。
+    // 要求 usedToken 非空，避免无指纹时误把任何 401 都当成 stale store 直重试。
+    // 已做过 store 直重试后仍失败，再走 refresh。
     let token = '';
-    if (latestFromStore && usedToken && latestFromStore !== usedToken) {
+    if (
+      !config.__authStoreRetried &&
+      latestFromStore &&
+      usedToken &&
+      latestFromStore !== usedToken
+    ) {
       token = latestFromStore;
+      config.__authStoreRetried = true;
     } else {
+      config.__authRetried = true;
       const refreshResult = await refreshAccessToken();
 
       // 冷却期内跳过刷新时重新获取 token，否则使用刷新结果
@@ -213,10 +226,11 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
     // 先合并调用方 / headersProvider 的 headers，再做大小写无关的 token 判定
     const headers = AxiosHeaders.from(config.headers ?? {});
-    // refresh 重试时已写入新 token：保留它，避免 headersProvider 用旧 Authorization 覆盖
-    const refreshedAuth = config.__authRetried
-      ? headers.get(resolvedOptions.accessTokenHeaderName)
-      : undefined;
+    // 鉴权恢复（store 直重试 / refresh 重试）已写入新 token：保留它，避免 headersProvider 覆盖
+    const refreshedAuth =
+      config.__authRetried || config.__authStoreRetried
+        ? headers.get(resolvedOptions.accessTokenHeaderName)
+        : undefined;
 
     if (runtimeHeaders) {
       headers.set(runtimeHeaders);
@@ -261,6 +275,12 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
         config.__accessTokenUsed = token;
         config.__tokenInjected = true;
       }
+    } else if (currentAuthorization != null && config.__accessTokenUsed == null) {
+      // 显式 header / headersProvider 覆盖：记录实际发出的裸 token，供 401 stale 判断
+      config.__accessTokenUsed = extractBareAccessToken(
+        currentAuthorization,
+        resolvedOptions.accessTokenPrefix
+      );
     }
 
     config.__headersPrepared = true;

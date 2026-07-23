@@ -6,8 +6,14 @@ import type { AxiosResponse } from 'axios';
  * @internal
  */
 export interface RequestRetryState {
-  /** 鉴权恢复重试标记：已用最新 token 重试过一次 */
+  /** 鉴权恢复重试标记：已走过 refresh（或冷却跳过）后的重放 */
   __authRetried?: boolean;
+  /**
+   * 已用 store 最新 token 做过一次直重试（未 refresh）。
+   * 用于避免 headersProvider 覆盖恢复后的 Authorization；
+   * 若仍 401，允许继续走 refresh。
+   */
+  __authStoreRetried?: boolean;
   /** 通用重试计数 */
   __retryCount?: number;
   /** 内部标记：请求 headers 已完成注入，避免 dedupe / interceptor 重复处理 */

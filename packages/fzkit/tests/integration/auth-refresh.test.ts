@@ -351,4 +351,80 @@ describe('createHttpClient / auth-refresh', () => {
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
     expect(tokenStore.setAccessToken).toHaveBeenCalledTimes(1);
   });
+
+
+  it('显式 Authorization 且 store 已更新：应直接用新 token 重试且不 refresh', async () => {
+    let accessToken = 'store-v1';
+    const getAccessToken = vi.fn(async () => accessToken);
+    const refreshAccessToken = vi.fn(async () => {
+      accessToken = 'store-from-refresh';
+      return accessToken;
+    });
+    const onAuthFailure = vi.fn(async () => {});
+    const seenAuth: string[] = [];
+
+    const http = createHttpClient({
+      axiosConfig: { baseURL: '/api' },
+      getAccessToken,
+      refreshAccessToken,
+      onAuthFailure,
+      refreshCooldownMs: 0,
+    });
+
+    queueCustomHandler(async (config) => {
+      seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
+      accessToken = 'store-v2';
+      throw { status: 401, data: { message: 'explicit stale' } };
+    });
+    queueCustomHandler(async (config) => {
+      seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
+      return { status: 200, data: { ok: true, auth: getHeader(config.headers, 'Authorization') }, config };
+    });
+
+    const response = await http.get('/profile', {
+      headers: { Authorization: 'Bearer explicit-old' },
+    });
+
+    expect(refreshAccessToken).not.toHaveBeenCalled();
+    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(seenAuth).toEqual(['Bearer explicit-old', 'Bearer store-v2']);
+    expect(response.data).toEqual({ ok: true, auth: 'Bearer store-v2' });
+  });
+
+  it('headersProvider 固定旧 Authorization 且 store 已更新：应直接用新 token 重试且不 refresh', async () => {
+    let accessToken = 'old-access';
+    const getAccessToken = vi.fn(async () => accessToken);
+    const refreshAccessToken = vi.fn(async () => {
+      accessToken = 'from-refresh';
+      return accessToken;
+    });
+    const onAuthFailure = vi.fn(async () => {});
+    const seenAuth: string[] = [];
+
+    const http = createHttpClient({
+      axiosConfig: { baseURL: '/api' },
+      getAccessToken,
+      refreshAccessToken,
+      onAuthFailure,
+      refreshCooldownMs: 0,
+      headersProvider: async () => ({ Authorization: 'Bearer old-access' }),
+    });
+
+    queueCustomHandler(async (config) => {
+      seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
+      accessToken = 'new-access';
+      throw { status: 401, data: { message: 'provider stale' } };
+    });
+    queueCustomHandler(async (config) => {
+      seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
+      return { status: 200, data: { ok: true, auth: getHeader(config.headers, 'Authorization') }, config };
+    });
+
+    const response = await http.get('/profile');
+    expect(refreshAccessToken).not.toHaveBeenCalled();
+    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(seenAuth).toEqual(['Bearer old-access', 'Bearer new-access']);
+    expect(response.data).toEqual({ ok: true, auth: 'Bearer new-access' });
+  });
+
 });

@@ -73,7 +73,8 @@ console.log(profile.data);
 
 1. **token 存储完全交给业务侧**  
    库不内置 storage，只通过 `getAccessToken` / `refreshAccessToken` 读写。  
-   `refreshAccessToken` 返回新 token / `expiresAt` 时，业务必须写回 `getAccessToken` 使用的数据源。
+   `refreshAccessToken` 返回新 token / `expiresAt` 时，业务必须写回 `getAccessToken` 使用的数据源。  
+   配置对象里的显式 `undefined` 字段会被忽略，不会覆盖默认值。
 
 2. **尽量保留 axios 语义**  
    成功返回 `AxiosResponse`；失败默认透传 `AxiosError`。
@@ -290,7 +291,7 @@ const http = createHttpClient({
    - 返回原始 `AxiosResponse`
 4. 失败响应：
    - 命中 `unauthorizedStatusCode` 且启用刷新：
-     - 若请求 token 已落后于 store → 直接用最新 token 重试一次
+     - 若请求实际使用的 token（工厂注入 / 显式 header / headersProvider）已落后于 store → 直接用最新 token 重试一次
      - 否则 refresh 后重放一次
      - 已用最新 token 仍 401 → 只失败该请求，不 `onAuthFailure`
    - 命中 `unauthorizedStatusCode` 且未启用刷新 → `onAuthFailure`

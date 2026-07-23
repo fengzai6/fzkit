@@ -54,3 +54,35 @@ export const isTokenExpiringSoon = (
 ): boolean => {
   return Date.now() >= expiresAt.getTime() - refreshBufferMs;
 };
+
+/**
+ * 从 Authorization header 值中提取裸 access token。
+ * 兼容 `Bearer <token>`、`Bearer<token>`、以及无前缀裸 token。
+ */
+export const extractBareAccessToken = (headerValue: unknown, prefix: string): string => {
+  const raw = Array.isArray(headerValue)
+    ? String(headerValue[0] ?? "")
+    : String(headerValue ?? "");
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return "";
+  }
+
+  const normalizedPrefix = prefix.trim();
+  if (!normalizedPrefix) {
+    return trimmed;
+  }
+
+  const prefixWithSpace = `${normalizedPrefix} `;
+  if (trimmed.toLowerCase().startsWith(prefixWithSpace.toLowerCase())) {
+    return trimmed.slice(prefixWithSpace.length).trim();
+  }
+
+  // 兼容 "Bearer<token>" 无空格，或值本身就是裸 token
+  if (trimmed.toLowerCase().startsWith(normalizedPrefix.toLowerCase())) {
+    return trimmed.slice(normalizedPrefix.length).trim();
+  }
+
+  return trimmed;
+};
+

@@ -402,6 +402,7 @@ describe("adversarial / auth-refresh", () => {
     });
 
     it("refresh 重试时 headersProvider 非 Authorization 头仍会刷新，且新 token 优先", async () => {
+      // store 与 provider 初始 token 一致，避免先走 store 直重试；直接 401 -> refresh -> 重放
       const tokenStore = createTokenStore("old-access", "old-refresh");
       let providerCalls = 0;
       const http = createHttpClient({
@@ -411,7 +412,7 @@ describe("adversarial / auth-refresh", () => {
         headersProvider: () => {
           providerCalls += 1;
           return {
-            Authorization: "Bearer stale-from-provider",
+            Authorization: "Bearer old-access",
             "x-request-id": `rid-${providerCalls}`,
           };
         },
@@ -427,7 +428,11 @@ describe("adversarial / auth-refresh", () => {
       queueCustomHandler(async (config) => {
         retried = {
           Authorization: getHeader(config.headers, "Authorization") ?? "",
-          "x-request-id": String(config.headers?.["x-request-id"] ?? ""),
+          "x-request-id": String(
+            getHeader(config.headers, "x-request-id") ??
+              (config.headers as any)?.["x-request-id"] ??
+              "",
+          ),
         };
         return { status: 200, data: { ok: true }, config };
       });
@@ -539,8 +544,11 @@ describe("adversarial / auth-refresh", () => {
           };
         },
       );
+      const isAuthReplay = (config: any) =>
+        !!(config.__authRetried || config.__authStoreRetried);
+
       queueMatchedHandler(
-        (config) => config.url === "/left" && !!(config as any).__authRetried,
+        (config) => config.url === "/left" && isAuthReplay(config),
         async (config) => ({
           status: 200,
           data: {
@@ -551,7 +559,7 @@ describe("adversarial / auth-refresh", () => {
         }),
       );
       queueMatchedHandler(
-        (config) => config.url === "/right" && !!(config as any).__authRetried,
+        (config) => config.url === "/right" && isAuthReplay(config),
         async (config) => ({
           status: 200,
           data: {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAccessToken, normalizeTokenResult } from "../../src/http-client/utils/token";
+import { extractBareAccessToken, formatAccessToken, normalizeTokenResult } from "../../src/http-client/utils/token";
 
 describe("formatAccessToken", () => {
   it("标准前缀 → 前缀 + 空格 + token", () => {
@@ -129,3 +129,32 @@ describe("normalizeTokenResult", () => {
     expect(result.expiresAt!.getTime()).toBe(date.getTime());
   });
 });
+
+describe("extractBareAccessToken", () => {
+  it("Bearer + 空格 → 裸 token", () => {
+    expect(extractBareAccessToken("Bearer abc123", "Bearer")).toBe("abc123");
+  });
+
+  it("Bearer 无空格 → 裸 token", () => {
+    expect(extractBareAccessToken("Bearerabc123", "Bearer")).toBe("abc123");
+  });
+
+  it("无前缀裸 token → 原值", () => {
+    expect(extractBareAccessToken("abc123", "Bearer")).toBe("abc123");
+  });
+
+  it("空值 / 空白 → 空串", () => {
+    expect(extractBareAccessToken("", "Bearer")).toBe("");
+    expect(extractBareAccessToken("   ", "Bearer")).toBe("");
+    expect(extractBareAccessToken(null, "Bearer")).toBe("");
+  });
+
+  it("数组 header 取首项", () => {
+    expect(extractBareAccessToken(["Bearer abc123", "ignored"], "Bearer")).toBe("abc123");
+  });
+
+  it("空前缀时返回原 header", () => {
+    expect(extractBareAccessToken("Bearer abc123", "")).toBe("Bearer abc123");
+  });
+});
+
