@@ -93,10 +93,10 @@ type HttpClientRefreshControl =
        *
        * 与 `refreshCooldownMs` 互斥；外部 manager 的 cooldown 由构造参数决定。
        *
-       * 共享 manager 时：
+       * 共享 manager 时（同一鉴权域，勿跨 tenant/token 源）：
        * - 一次合并 refresh 事务的鉴权失败只会触发一次 onAuthFailure
        * - 使用发起该次 refresh 的 client 回调
-       * - 建议共享 client 使用同一 token 数据源与等价 logout 行为
+       * - 共享 client 必须使用同一 token 数据源与等价 logout 行为
        */
       refreshManager?: TokenRefreshManager;
     };

@@ -40,6 +40,8 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   // refreshManager 与 refreshCooldownMs 在类型上互斥；若运行时同时传入（如 JS/类型断言），以 refreshManager 为准
   const refreshManager =
     options.refreshManager ?? new TokenRefreshManager(options.refreshCooldownMs);
+  const refreshOwner = Symbol('http-client-refresh-owner');
+  let refreshAccessTokenDepth = 0;
   const refreshEnabled = options.refreshAccessToken !== undefined;
   const resolvedRetryPolicy = resolveRetryPolicy(options.retryPolicy);
 
@@ -98,7 +100,18 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
         let result: AccessTokenResult;
 
         try {
-          result = await requestRefreshAccessToken();
+          let refreshResult: T | Promise<T>;
+          refreshAccessTokenDepth += 1;
+          try {
+            refreshResult = requestRefreshAccessToken();
+          } finally {
+            // 保留到本轮微任务结束，覆盖 refresh 回调内同步发起的同 client 请求；
+            // 之后正常新来的业务请求仍可作为 waiter 复用 in-flight refresh。
+            queueMicrotask(() => {
+              refreshAccessTokenDepth -= 1;
+            });
+          }
+          result = await refreshResult;
         } catch (error) {
           const normalizedError = normalizeError(error);
           const isAuthFailure = resolvedOptions.isRefreshFailure(error);
@@ -119,7 +132,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
         }
 
         return result;
-      });
+      }, refreshOwner);
     } catch (error) {
       throw cloneError(error);
     }
@@ -178,11 +191,15 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       config.__authStoreRetried = true;
     } else {
       config.__authRetried = true;
+      const joinedOtherClientRefresh =
+        refreshManager.isRefreshing() && refreshManager.getRefreshingOwner() !== refreshOwner;
       const refreshResult = await refreshAccessToken();
 
-      // 冷却期内跳过刷新时重新获取 token，否则使用刷新结果
+      // 冷却期或共享到其他 client 的 refresh 时，使用当前 client 的 token 源，避免跨域串 token
       const tokenSource =
-        refreshResult === REFRESH_SKIPPED ? await resolvedOptions.getAccessToken() : refreshResult;
+        refreshResult === REFRESH_SKIPPED || joinedOtherClientRefresh
+          ? await resolvedOptions.getAccessToken()
+          : refreshResult;
       token = normalizeTokenResult(tokenSource).token;
     }
 
@@ -213,6 +230,10 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   const prepareRequestHeaders = async (config: InternalAxiosRequestConfig & RequestRetryState) => {
     if (config.__headersPrepared) {
       return config;
+    }
+
+    if (refreshAccessTokenDepth > 0) {
+      config.__insideRefreshAccessToken = true;
     }
 
     const headersProvider = resolvedOptions.headersProvider;
@@ -298,9 +319,11 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     async (response) => {
       const config = response.config as InternalAxiosRequestConfig & RequestRetryState;
 
+      // 与 401 分支对称：refresh 回调内同步发起的请求不再重入 refresh
       if (
         resolvedOptions.shouldRefreshByResponse(response) &&
         refreshEnabled &&
+        !config.__insideRefreshAccessToken &&
         !shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config)
       ) {
         return retryAfterRefresh(config);
@@ -351,6 +374,10 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
       // 鉴权失败优先于通用重试，避免 401 被 shouldRetry 空耗重试次数
       if (status === resolvedOptions.unauthorizedStatusCode) {
+        if (config.__insideRefreshAccessToken) {
+          return rejectWithError(normalizedError, 'request');
+        }
+
         if (!refreshEnabled || shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config)) {
           await handleAuthFailure(normalizedError);
           return rejectWithError(normalizedError, 'request');

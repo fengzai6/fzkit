@@ -97,7 +97,7 @@ export const invokeOnError = async (
 
   try {
     const result = await onError(error, context);
-    return result ?? error;
+    return result ? normalizeError(result) : error;
   } catch {
     return error;
   }

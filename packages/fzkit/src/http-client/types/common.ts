@@ -29,6 +29,11 @@ export interface RequestRetryState {
    */
   __accessTokenUsed?: string;
   /**
+   * 请求是在 refreshAccessToken 回调内部由同一 createHttpClient 发起。
+   * 若该请求再遇到鉴权失败，不再进入 refresh，避免 refresh promise 自等待。
+   */
+  __insideRefreshAccessToken?: boolean;
+  /**
    * 内部快照：headersProvider 本次返回值。
    * 仅用于 dedupe key，不含调用方显式 headers / 工厂 token 注入。
    */

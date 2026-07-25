@@ -5,6 +5,7 @@ export const REFRESH_SKIPPED = Symbol("REFRESH_SKIPPED");
 
 export class TokenRefreshManager {
   private refreshingPromise: Promise<AccessTokenResult> | null = null;
+  private refreshingOwner: symbol | null = null;
   private lastRefreshTime: number | null = null;
   private readonly cooldownMs: number;
 
@@ -13,8 +14,19 @@ export class TokenRefreshManager {
   }
 
   /** @internal 供 createHttpClient 内部调用。 */
+  isRefreshing(): boolean {
+    return this.refreshingPromise !== null;
+  }
+
+  /** @internal 供 createHttpClient 内部判断共享 refresh 是否来自同一 client。 */
+  getRefreshingOwner(): symbol | null {
+    return this.refreshingOwner;
+  }
+
+  /** @internal 供 createHttpClient 内部调用。 */
   async runRefresh(
     task: () => Promise<AccessTokenResult>,
+    owner?: symbol,
   ): Promise<AccessTokenResult | typeof REFRESH_SKIPPED> {
     // 冷却期内跳过刷新
     if (
@@ -25,6 +37,7 @@ export class TokenRefreshManager {
     }
 
     if (!this.refreshingPromise) {
+      this.refreshingOwner = owner ?? null;
       this.refreshingPromise = (async () => {
         try {
           const result = await task();
@@ -32,6 +45,7 @@ export class TokenRefreshManager {
           return result;
         } finally {
           this.refreshingPromise = null;
+          this.refreshingOwner = null;
         }
       })();
     }

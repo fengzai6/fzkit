@@ -139,7 +139,11 @@ export class DedupeManager {
    * 生成请求的唯一 key。
    */
   getKey(config: AxiosRequestConfig): string {
-    return this.generateKey(config);
+    const key = this.generateKey(config);
+    if (typeof key !== "string" || key.trim() === "") {
+      return this.defaultGenerateKey(config);
+    }
+    return key;
   }
 
   /**

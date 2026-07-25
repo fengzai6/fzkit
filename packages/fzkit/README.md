@@ -340,13 +340,19 @@ refreshFailureCodes: [1001002],
 
 创建共享的 `TokenRefreshManager`，通过 `refreshManager` 注入给多个 `createHttpClient` 实例。
 
-共享 manager 表示同一鉴权域：
+共享 manager 表示**同一鉴权域**（不要跨 tenant / 跨 token 源共享）：
 
 - 一次合并 refresh 事务的鉴权失败只会触发一次 `onAuthFailure`
 - 使用发起该次 refresh 的 client 回调
-- 建议所有共享 client 使用同一 token 数据源与等价 logout 行为
+- 所有共享 client **必须**使用同一 token 数据源与等价 logout 行为
+- join 他 client 的 in-flight refresh 后，waiter 通过自己的 `getAccessToken()` 取最新 token（依赖 store 已由 leader 更新）
 - `refreshManager` 与 `refreshCooldownMs` 互斥；共享时冷却只能在 `new TokenRefreshManager(ms)` 配置
 - 某个服务在最新 token 下仍持续 401 时，只会失败该服务请求，不会拖垮其他服务，也不会无限 refresh
+
+`refreshAccessToken` 回调内若再用同一 client 发请求：
+
+- 仅保证**同步启动**的嵌套请求不会死锁（401 / `shouldRefreshByResponse` 都会短路）
+- 回调内先 `await` 再发请求可能自等待；应同步启动，或走 `skipRefreshUrls` / 裸 axios
 
 ### 6. 请求级如何临时关闭 dedupe？
 
