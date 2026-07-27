@@ -104,3 +104,68 @@ export const extractBareAccessToken = (headerValue: unknown, prefix: string): st
 
   return trimmed;
 };
+
+
+/**
+ * 剔除 headersProvider 中的鉴权 header（大小写不敏感）。
+ * 鉴权 header 只允许来自请求级 headers / getAccessToken / refresh 写回。
+ */
+export const sanitizeProviderHeaders = (
+  headers: Record<string, string> | undefined,
+  accessTokenHeaderName: string,
+): Record<string, string> | undefined => {
+  if (headers == null) {
+    return undefined;
+  }
+
+  const blocked = accessTokenHeaderName.toLowerCase();
+  return Object.fromEntries(
+    Object.entries(headers).filter(([key]) => key.toLowerCase() !== blocked),
+  );
+};
+
+export interface ExplicitAuthIntent {
+  isExplicit: boolean;
+  isEmpty: boolean;
+  bareToken: string;
+}
+
+/**
+ * 解析请求级显式鉴权意图。
+ * - header 缺失（null/undefined）→ 非显式，走主会话
+ * - header 存在（含空串）→ 显式；空 bare token 视为匿名
+ */
+export const resolveExplicitAuthIntent = (
+  headerValue: unknown,
+  prefix: string,
+): ExplicitAuthIntent => {
+  if (headerValue == null) {
+    return {
+      isExplicit: false,
+      isEmpty: false,
+      bareToken: "",
+    };
+  }
+
+  const bareToken = extractBareAccessToken(headerValue, prefix);
+  return {
+    isExplicit: true,
+    isEmpty: !bareToken,
+    bareToken,
+  };
+};
+
+/**
+ * 生成 dedupe 默认 key 使用的鉴权指纹。
+ */
+export const resolveAuthFingerprint = (
+  headerValue: unknown,
+  prefix: string,
+): string => {
+  if (headerValue == null) {
+    return "__none__";
+  }
+
+  const bareToken = extractBareAccessToken(headerValue, prefix);
+  return bareToken ? bareToken : "__empty__";
+};

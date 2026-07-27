@@ -145,3 +145,19 @@ export const defaultIsRefreshFailure = (
     (data?.code !== undefined && options.refreshFailureCodes.includes(data.code))
   );
 };
+
+
+/**
+ * 401 时是否绕过主会话恢复（不 refresh、不 onAuthFailure）。
+ */
+export const shouldBypassSessionRecovery = (input: {
+  skipRefresh: boolean;
+  explicitAuthorization?: boolean;
+  explicitEmptyAuthorization?: boolean;
+}): boolean => {
+  return (
+    input.skipRefresh ||
+    input.explicitAuthorization === true ||
+    input.explicitEmptyAuthorization === true
+  );
+};

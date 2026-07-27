@@ -7,22 +7,30 @@ import { REFRESH_SKIPPED, TokenRefreshManager } from './token-refresh-manager';
 import type { ErrorContext, RequestRetryState } from './types/common';
 import type { HttpClientOptions, ResolvedHttpClientOptions } from './types/http-client-options';
 import type { AccessTokenResult } from './types/token';
-import { cloneDeep } from './utils/common';
+import { cloneDeep, omitUndefinedOptions } from './utils/common';
 import { cloneError, invokeOnError, normalizeError } from './utils/error';
-import { defaultIsRefreshFailure, resolveRetryPolicy, shouldSkipRefresh } from './utils/refresh';
+import {
+  defaultIsRefreshFailure,
+  resolveRetryPolicy,
+  shouldBypassSessionRecovery,
+  shouldSkipRefresh,
+} from './utils/refresh';
 import {
   extractBareAccessToken,
   formatAccessToken,
   isTokenExpiringSoon,
   normalizeTokenResult,
+  resolveAuthFingerprint,
+  resolveExplicitAuthIntent,
+  sanitizeProviderHeaders,
 } from './utils/token';
 
 export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult>(
   options: HttpClientOptions<T>
 ): AxiosInstance => {
   // 过滤显式 undefined，避免 {...defaults, ...user} 覆盖默认值
-  const definedOptions = Object.fromEntries(
-    Object.entries(options).filter(([, value]) => value !== undefined)
+  const definedOptions = omitUndefinedOptions(
+    options as HttpClientOptions<T> & Record<string, unknown>
   ) as HttpClientOptions<T>;
 
   const resolvedOptions: ResolvedHttpClientOptions<T> = {
@@ -313,16 +321,13 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     const headersProvider = resolvedOptions.headersProvider;
     const runtimeHeaders = headersProvider ? await headersProvider() : undefined;
     const accessTokenHeaderName = resolvedOptions.accessTokenHeaderName;
-    const accessTokenHeaderNameLower = accessTokenHeaderName.toLowerCase();
+    const accessTokenPrefix = resolvedOptions.accessTokenPrefix;
 
     // headersProvider 不得提供鉴权 header：大小写不敏感剔除后，再快照供 dedupe key 使用
-    const sanitizedProviderHeaders = runtimeHeaders
-      ? Object.fromEntries(
-          Object.entries(runtimeHeaders).filter(
-            ([key]) => key.toLowerCase() !== accessTokenHeaderNameLower
-          )
-        )
-      : undefined;
+    const sanitizedProviderHeaders = sanitizeProviderHeaders(
+      runtimeHeaders,
+      accessTokenHeaderName
+    );
     config.__dedupeProviderHeaders = sanitizedProviderHeaders
       ? { ...sanitizedProviderHeaders }
       : headersProvider
@@ -340,7 +345,10 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     // 仅在“尚未进入鉴权恢复写回”时，用请求级 header 判定显式意图
     const requestAuthorization =
       refreshedAuth == null ? headers.get(accessTokenHeaderName) : undefined;
-    const hasExplicitAuthorization = refreshedAuth == null && requestAuthorization != null;
+    const explicitIntent =
+      refreshedAuth == null
+        ? resolveExplicitAuthIntent(requestAuthorization, accessTokenPrefix)
+        : { isExplicit: false, isEmpty: false, bareToken: '' };
 
     if (sanitizedProviderHeaders) {
       headers.set(sanitizedProviderHeaders);
@@ -360,7 +368,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
     // 仅在调用方未显式提供 header（undefined/null）时注入 token
     // 空字符串也视为显式控制，不覆盖
-    const needToken = !hasExplicitAuthorization && headers.get(accessTokenHeaderName) == null;
+    const needToken = !explicitIntent.isExplicit && headers.get(accessTokenHeaderName) == null;
 
     if (needToken) {
       const tokenResult = await resolvedOptions.getAccessToken();
@@ -384,22 +392,18 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
         headers.set(
           accessTokenHeaderName,
-          formatAccessToken(resolvedOptions.accessTokenPrefix, token)
+          formatAccessToken(accessTokenPrefix, token)
         );
         config.__accessTokenUsed = token;
         config.__tokenInjected = true;
       }
-    } else if (hasExplicitAuthorization) {
+    } else if (explicitIntent.isExplicit) {
       // 请求级显式鉴权：空串=匿名，非空=第三方/临时身份；均不走主会话恢复
-      const bare = extractBareAccessToken(
-        requestAuthorization,
-        resolvedOptions.accessTokenPrefix
-      );
       config.__explicitAuthorization = true;
-      if (!bare) {
+      if (explicitIntent.isEmpty) {
         config.__explicitEmptyAuthorization = true;
       }
-      config.__accessTokenUsed = bare;
+      config.__accessTokenUsed = explicitIntent.bareToken;
       // 确保显式值不被前面逻辑改写
       headers.set(accessTokenHeaderName, requestAuthorization as string);
     } else {
@@ -408,21 +412,15 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       if (currentAuthorization != null) {
         config.__accessTokenUsed = extractBareAccessToken(
           currentAuthorization,
-          resolvedOptions.accessTokenPrefix
+          accessTokenPrefix
         );
       }
     }
 
-    const finalAuthorization = headers.get(accessTokenHeaderName);
-    if (finalAuthorization == null) {
-      config.__dedupeAuthFingerprint = '__none__';
-    } else {
-      const bare = extractBareAccessToken(
-        finalAuthorization,
-        resolvedOptions.accessTokenPrefix
-      );
-      config.__dedupeAuthFingerprint = bare ? bare : '__empty__';
-    }
+    config.__dedupeAuthFingerprint = resolveAuthFingerprint(
+      headers.get(accessTokenHeaderName),
+      accessTokenPrefix
+    );
 
     config.__headersPrepared = true;
     return config;
@@ -500,9 +498,11 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
         // 会话无关接口 / 显式身份：只失败请求，不 refresh、不 onAuthFailure
         if (
-          shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config) ||
-          config.__explicitAuthorization ||
-          config.__explicitEmptyAuthorization
+          shouldBypassSessionRecovery({
+            skipRefresh: shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config),
+            explicitAuthorization: config.__explicitAuthorization,
+            explicitEmptyAuthorization: config.__explicitEmptyAuthorization,
+          })
         ) {
           return rejectWithError(normalizedError, 'request');
         }
