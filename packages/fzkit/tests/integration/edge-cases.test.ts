@@ -43,7 +43,36 @@ describe("createHttpClient edge cases", () => {
 
     expect(refreshAccessToken).not.toHaveBeenCalled();
     expect(tokenStore.getRefreshToken).not.toHaveBeenCalled();
-    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
+  it("未启用 refresh 时，命中 skipRefreshUrls 的 401 也不触发 onAuthFailure", async () => {
+    const tokenStore = createTokenStore("old-access", "old-refresh");
+    const onAuthFailure = vi.fn(async () => {});
+
+    const http = createHttpClient({
+      axiosConfig: {
+        baseURL: "/api",
+      },
+      getAccessToken: tokenStore.getAccessToken,
+      onAuthFailure,
+      skipRefreshUrls: ["/auth/login"],
+    });
+
+    queueAxiosError({ status: 401, data: { message: "unauthorized" } });
+
+    const err = await http
+      .post("/auth/login", { account: "u", password: "p" })
+      .then(
+        () => {
+          throw new Error("expected request to fail");
+        },
+        (error) => error,
+      );
+
+    expect(err?.isAxiosError).toBe(true);
+    expect(err.response?.status).toBe(401);
+    expect(onAuthFailure).not.toHaveBeenCalled();
   });
 
   it("命中 skipRefreshUrls 时，业务响应触发刷新也不会执行 refresh", async () => {

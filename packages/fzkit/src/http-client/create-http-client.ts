@@ -217,8 +217,8 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       return rejectUnauthorizedAfterLatestToken(config, originalError);
     }
 
-    // 显式空 Authorization：调用方意图匿名/无凭证，401 不自动 refresh 成 store token
-    if (config.__explicitEmptyAuthorization) {
+    // 显式鉴权意图（空串匿名 / 非空第三方 token）：不 refresh、不改写主会话
+    if (config.__explicitAuthorization || config.__explicitEmptyAuthorization) {
       return rejectUnauthorizedAfterLatestToken(config, originalError);
     }
 
@@ -312,39 +312,55 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
     const headersProvider = resolvedOptions.headersProvider;
     const runtimeHeaders = headersProvider ? await headersProvider() : undefined;
-    // 仅快照 headersProvider 返回值供 dedupe key 使用；调用方 headers / token 注入不参与
-    config.__dedupeProviderHeaders = runtimeHeaders
-      ? { ...runtimeHeaders }
+    const accessTokenHeaderName = resolvedOptions.accessTokenHeaderName;
+    const accessTokenHeaderNameLower = accessTokenHeaderName.toLowerCase();
+
+    // headersProvider 不得提供鉴权 header：大小写不敏感剔除后，再快照供 dedupe key 使用
+    const sanitizedProviderHeaders = runtimeHeaders
+      ? Object.fromEntries(
+          Object.entries(runtimeHeaders).filter(
+            ([key]) => key.toLowerCase() !== accessTokenHeaderNameLower
+          )
+        )
+      : undefined;
+    config.__dedupeProviderHeaders = sanitizedProviderHeaders
+      ? { ...sanitizedProviderHeaders }
       : headersProvider
         ? {}
         : null;
 
-    // 先合并调用方 / headersProvider 的 headers，再做大小写无关的 token 判定
+    // 先以调用方 headers 判定显式鉴权意图，再合并 headersProvider（不含鉴权 header）
     const headers = AxiosHeaders.from(config.headers ?? {});
-    // 鉴权恢复（store 直重试 / refresh 重试）已写入新 token：保留它，避免 headersProvider 覆盖
+    // 鉴权恢复（store 直重试 / refresh 重试）已写入新 token：保留它
     const refreshedAuth =
       config.__authRetried || config.__authStoreRetried
-        ? headers.get(resolvedOptions.accessTokenHeaderName)
+        ? headers.get(accessTokenHeaderName)
         : undefined;
 
-    if (runtimeHeaders) {
-      headers.set(runtimeHeaders);
+    // 仅在“尚未进入鉴权恢复写回”时，用请求级 header 判定显式意图
+    const requestAuthorization =
+      refreshedAuth == null ? headers.get(accessTokenHeaderName) : undefined;
+    const hasExplicitAuthorization = refreshedAuth == null && requestAuthorization != null;
+
+    if (sanitizedProviderHeaders) {
+      headers.set(sanitizedProviderHeaders);
     }
 
     if (refreshedAuth != null) {
-      headers.set(resolvedOptions.accessTokenHeaderName, refreshedAuth);
+      headers.set(accessTokenHeaderName, refreshedAuth);
     }
 
     config.headers = headers;
 
-    const currentAuthorization = headers.get(resolvedOptions.accessTokenHeaderName);
-    // headersProvider / 通用重试可能改变鉴权 header，每次准备都以最终 header 重算状态。
+    // 每次准备都以最终 header 重算状态
     delete config.__accessTokenUsed;
     delete config.__explicitEmptyAuthorization;
+    delete config.__explicitAuthorization;
+    delete config.__dedupeAuthFingerprint;
 
     // 仅在调用方未显式提供 header（undefined/null）时注入 token
     // 空字符串也视为显式控制，不覆盖
-    const needToken = currentAuthorization == null;
+    const needToken = !hasExplicitAuthorization && headers.get(accessTokenHeaderName) == null;
 
     if (needToken) {
       const tokenResult = await resolvedOptions.getAccessToken();
@@ -367,20 +383,45 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
         }
 
         headers.set(
-          resolvedOptions.accessTokenHeaderName,
+          accessTokenHeaderName,
           formatAccessToken(resolvedOptions.accessTokenPrefix, token)
         );
         config.__accessTokenUsed = token;
         config.__tokenInjected = true;
       }
-    } else if (currentAuthorization != null) {
-      // 显式 header / headersProvider 覆盖：记录实际发出的裸 token，供 401 stale 判断
-      const bare = extractBareAccessToken(currentAuthorization, resolvedOptions.accessTokenPrefix);
-      // 仅空串视为“显式无凭证”；非空显式 token 仍可走 store 直重试 / refresh
+    } else if (hasExplicitAuthorization) {
+      // 请求级显式鉴权：空串=匿名，非空=第三方/临时身份；均不走主会话恢复
+      const bare = extractBareAccessToken(
+        requestAuthorization,
+        resolvedOptions.accessTokenPrefix
+      );
+      config.__explicitAuthorization = true;
       if (!bare) {
         config.__explicitEmptyAuthorization = true;
       }
       config.__accessTokenUsed = bare;
+      // 确保显式值不被前面逻辑改写
+      headers.set(accessTokenHeaderName, requestAuthorization as string);
+    } else {
+      // 恢复写回路径：记录当前实际 token 指纹
+      const currentAuthorization = headers.get(accessTokenHeaderName);
+      if (currentAuthorization != null) {
+        config.__accessTokenUsed = extractBareAccessToken(
+          currentAuthorization,
+          resolvedOptions.accessTokenPrefix
+        );
+      }
+    }
+
+    const finalAuthorization = headers.get(accessTokenHeaderName);
+    if (finalAuthorization == null) {
+      config.__dedupeAuthFingerprint = '__none__';
+    } else {
+      const bare = extractBareAccessToken(
+        finalAuthorization,
+        resolvedOptions.accessTokenPrefix
+      );
+      config.__dedupeAuthFingerprint = bare ? bare : '__empty__';
     }
 
     config.__headersPrepared = true;
@@ -457,7 +498,17 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
           return rejectWithError(normalizedError, 'request');
         }
 
-        if (!refreshEnabled || shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config)) {
+        // 会话无关接口 / 显式身份：只失败请求，不 refresh、不 onAuthFailure
+        if (
+          shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config) ||
+          config.__explicitAuthorization ||
+          config.__explicitEmptyAuthorization
+        ) {
+          return rejectWithError(normalizedError, 'request');
+        }
+
+        // 主会话路径：无 refresh 时 401 直接登出
+        if (!refreshEnabled) {
           await handleAuthFailure(normalizedError);
           return rejectWithError(normalizedError, 'request');
         }

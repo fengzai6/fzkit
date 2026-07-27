@@ -121,7 +121,7 @@ describe("adversarial / auth-refresh", () => {
         response: { status: 401 },
       });
       expect(skipRefresh).not.toHaveBeenCalled();
-      expect(onAuthFailure).toHaveBeenCalledTimes(2);
+      expect(onAuthFailure).not.toHaveBeenCalled();
 
       // 非 skip 路径：/user/auth-history、/authorization 应刷新
       // 使用独立 client + refreshCooldownMs:0，避免冷却影响后续断言
@@ -197,7 +197,7 @@ describe("adversarial / auth-refresh", () => {
       });
 
       expect(refreshAccessToken).not.toHaveBeenCalled();
-      expect(onAuthFailure).toHaveBeenCalledTimes(1);
+      expect(onAuthFailure).not.toHaveBeenCalled();
     });
   });
 
@@ -380,25 +380,32 @@ describe("adversarial / auth-refresh", () => {
       });
     });
 
-    it("headersProvider 返回空字符串 Authorization 时不会再读 store token", async () => {
+    it("headersProvider 返回空字符串 Authorization 会被忽略，仍读 store token", async () => {
       const getAccessToken = vi.fn(async () => "store-token");
       const http = createHttpClient({
         axiosConfig: { baseURL: "/api" },
         getAccessToken,
         headersProvider: () => ({
           Authorization: "",
+          "x-trace-id": "trace-ignore-auth",
         }),
       });
 
-      let authorization: unknown = "unset";
+      let headers: Record<string, string> = {};
       queueCustomHandler(async (config) => {
-        authorization = getHeader(config.headers, "Authorization") ?? "";
+        headers = {
+          Authorization: getHeader(config.headers, "Authorization") ?? "",
+          "x-trace-id": getHeader(config.headers, "x-trace-id") ?? "",
+        };
         return { status: 200, data: { ok: true }, config };
       });
 
       await http.get("/profile");
-      expect(authorization).toBe("");
-      expect(getAccessToken).not.toHaveBeenCalled();
+      expect(headers).toEqual({
+        Authorization: "Bearer store-token",
+        "x-trace-id": "trace-ignore-auth",
+      });
+      expect(getAccessToken).toHaveBeenCalled();
     });
 
     it("refresh 重试时 headersProvider 非 Authorization 头仍会刷新，且新 token 优先", async () => {

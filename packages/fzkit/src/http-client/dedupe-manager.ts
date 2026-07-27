@@ -57,10 +57,11 @@ export class DedupeManager {
     const baseURL = config.baseURL ?? "";
     const url = config.url ?? "";
     const sortedParams = this.stableSerialize(config.params);
-    const providerHeaders = this.stableSerialize(
-      (config as AxiosRequestConfig & RequestRetryState).__dedupeProviderHeaders ?? null,
-    );
-    return `${method}:${baseURL}:${url}:${sortedParams}:${providerHeaders}`;
+    const state = config as AxiosRequestConfig & RequestRetryState;
+    const providerHeaders = this.stableSerialize(state.__dedupeProviderHeaders ?? null);
+    // 鉴权指纹：隔离主会话 / 显式 token / 匿名 in-flight GET
+    const authFingerprint = state.__dedupeAuthFingerprint ?? "__none__";
+    return `${method}:${baseURL}:${url}:${sortedParams}:${providerHeaders}:${authFingerprint}`;
   }
 
   private stableSerialize(value: unknown): string {

@@ -36,18 +36,25 @@ export const normalizeTokenResult = (result: AccessTokenResult) => {
   // 对象形态 token 也可能是 null/undefined/脏类型，统一归一为空串，避免注入 "Bearer null"
   const token = toSafeTokenString((result as { token?: unknown }).token);
 
-  // 验证 expiresAt 是否为有效的时间值
+  // 验证 expiresAt 是否为有效的时间值；只接受 Date / string / finite number
   const expiresAtValue = (result as { expiresAt?: unknown }).expiresAt;
 
-  // 处理无效值：null、undefined、空字符串、0
   if (expiresAtValue == null || expiresAtValue === "" || expiresAtValue === 0) {
     return { token, expiresAt: null };
   }
 
-  const expiresAtDate = new Date(expiresAtValue as string | number | Date);
+  let expiresAtDate: Date | null = null;
+  if (expiresAtValue instanceof Date) {
+    expiresAtDate = expiresAtValue;
+  } else if (typeof expiresAtValue === "number") {
+    if (Number.isFinite(expiresAtValue)) {
+      expiresAtDate = new Date(expiresAtValue);
+    }
+  } else if (typeof expiresAtValue === "string") {
+    expiresAtDate = new Date(expiresAtValue);
+  }
 
-  // 检查是否为 Invalid Date
-  if (Number.isNaN(expiresAtDate.getTime())) {
+  if (!expiresAtDate || Number.isNaN(expiresAtDate.getTime())) {
     return { token, expiresAt: null };
   }
 

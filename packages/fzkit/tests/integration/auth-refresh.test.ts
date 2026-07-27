@@ -357,7 +357,7 @@ describe('createHttpClient / auth-refresh', () => {
   });
 
 
-  it('显式 Authorization 且 store 已更新：应直接用新 token 重试且不 refresh', async () => {
+  it('显式 Authorization 遇 401：不 refresh、不注入 store token、不 onAuthFailure', async () => {
     let accessToken = 'store-v1';
     const getAccessToken = vi.fn(async () => accessToken);
     const refreshAccessToken = vi.fn(async () => {
@@ -385,17 +385,76 @@ describe('createHttpClient / auth-refresh', () => {
       return { status: 200, data: { ok: true, auth: getHeader(config.headers, 'Authorization') }, config };
     });
 
-    const response = await http.get('/profile', {
-      headers: { Authorization: 'Bearer explicit-old' },
-    });
+    const err = await http
+      .get('/profile', {
+        headers: { Authorization: 'Bearer explicit-old' },
+      })
+      .then(
+        () => {
+          throw new Error('expected request to fail');
+        },
+        (error) => error,
+      );
 
+    expect(err?.response?.status).toBe(401);
     expect(refreshAccessToken).not.toHaveBeenCalled();
     expect(onAuthFailure).not.toHaveBeenCalled();
-    expect(seenAuth).toEqual(['Bearer explicit-old', 'Bearer store-v2']);
-    expect(response.data).toEqual({ ok: true, auth: 'Bearer store-v2' });
+    expect(seenAuth).toEqual(['Bearer explicit-old']);
   });
 
-  it('headersProvider 固定旧 Authorization 且 store 已更新：应直接用新 token 重试且不 refresh', async () => {
+  it('显式空 Authorization 遇 401：不 refresh、不 onAuthFailure', async () => {
+    const refreshAccessToken = vi.fn(async () => 'new-access');
+    const onAuthFailure = vi.fn(async () => {});
+    const seenAuth: string[] = [];
+
+    const http = createHttpClient({
+      axiosConfig: { baseURL: '/api' },
+      getAccessToken: async () => 'store-token',
+      refreshAccessToken,
+      onAuthFailure,
+    });
+
+    queueCustomHandler(async (config) => {
+      seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
+      throw { status: 401, data: { message: 'anonymous unauthorized' } };
+    });
+
+    const err = await http
+      .get('/public', {
+        headers: { Authorization: '' },
+      })
+      .then(
+        () => {
+          throw new Error('expected request to fail');
+        },
+        (error) => error,
+      );
+
+    expect(err?.response?.status).toBe(401);
+    expect(refreshAccessToken).not.toHaveBeenCalled();
+    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(seenAuth).toEqual(['']);
+  });
+
+  it('未启用 refresh 时，显式 Authorization 401 不 onAuthFailure', async () => {
+    const onAuthFailure = vi.fn(async () => {});
+    const http = createHttpClient({
+      axiosConfig: { baseURL: '/api' },
+      getAccessToken: async () => 'store-token',
+      onAuthFailure,
+    });
+
+    queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
+
+    await expect(
+      http.get('/partner', {
+        headers: { Authorization: 'Bearer third-party' },
+      }),
+    ).rejects.toMatchObject({ response: { status: 401 } });
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
+  it('headersProvider 返回 Authorization 被忽略后，主会话 401 仍可 store 直重试', async () => {
     let accessToken = 'old-access';
     const getAccessToken = vi.fn(async () => accessToken);
     const refreshAccessToken = vi.fn(async () => {
@@ -411,13 +470,13 @@ describe('createHttpClient / auth-refresh', () => {
       refreshAccessToken,
       onAuthFailure,
       refreshCooldownMs: 0,
-      headersProvider: async () => ({ Authorization: 'Bearer old-access' }),
+      headersProvider: async () => ({ Authorization: 'Bearer provider-old' }),
     });
 
     queueCustomHandler(async (config) => {
       seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
       accessToken = 'new-access';
-      throw { status: 401, data: { message: 'provider stale' } };
+      throw { status: 401, data: { message: 'provider ignored' } };
     });
     queueCustomHandler(async (config) => {
       seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
@@ -429,6 +488,38 @@ describe('createHttpClient / auth-refresh', () => {
     expect(onAuthFailure).not.toHaveBeenCalled();
     expect(seenAuth).toEqual(['Bearer old-access', 'Bearer new-access']);
     expect(response.data).toEqual({ ok: true, auth: 'Bearer new-access' });
+  });
+
+  it('主会话无 token 且启用 refresh：先 refresh，失败才 onAuthFailure', async () => {
+    const onAuthFailure = vi.fn(async () => {});
+    let accessToken = '';
+    const refreshAccessToken = vi.fn(async () => {
+      accessToken = 'refreshed-access';
+      return accessToken;
+    });
+    const seenAuth: string[] = [];
+
+    const http = createHttpClient({
+      axiosConfig: { baseURL: '/api' },
+      getAccessToken: async () => accessToken,
+      refreshAccessToken,
+      onAuthFailure,
+    });
+
+    queueCustomHandler(async (config) => {
+      seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
+      throw { status: 401, data: { message: 'no token yet' } };
+    });
+    queueCustomHandler(async (config) => {
+      seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
+      return { status: 200, data: { ok: true, auth: getHeader(config.headers, 'Authorization') }, config };
+    });
+
+    const response = await http.get('/profile');
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(seenAuth).toEqual(['', 'Bearer refreshed-access']);
+    expect(response.data).toEqual({ ok: true, auth: 'Bearer refreshed-access' });
   });
 
 });

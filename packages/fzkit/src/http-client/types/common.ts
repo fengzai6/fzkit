@@ -34,6 +34,16 @@ export interface RequestRetryState {
    */
   __explicitEmptyAuthorization?: boolean;
   /**
+   * 调用方显式提供了鉴权 header（含空串与非空第三方 token）。
+   * 表示非主会话路径：401 不 refresh、不注入 store token、不 onAuthFailure。
+   */
+  __explicitAuthorization?: boolean;
+  /**
+   * 默认 dedupe key 使用的鉴权指纹。
+   * 在 headers 准备完成后写入，隔离不同身份的 in-flight GET。
+   */
+  __dedupeAuthFingerprint?: string;
+  /**
    * 请求是在 refreshAccessToken 回调内部由同一 createHttpClient 发起。
    * 若该请求再遇到鉴权失败，不再进入 refresh，避免 refresh promise 自等待。
    */

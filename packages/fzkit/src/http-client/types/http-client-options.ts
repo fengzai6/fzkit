@@ -183,8 +183,8 @@ export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> =
    * - 业务标识：从 store 读取 `{ 'x-tenant-id': tenantId }`
    *
    * 注意：
-   * - 首次请求时，返回的 headers 会覆盖默认注入的 headers（如 Authorization）
-   * - 鉴权刷新后的重试请求中，新 token 优先，不会被 headersProvider 的旧 Authorization 覆盖
+   * - 不得提供 `accessTokenHeaderName`（大小写不敏感）；若返回同名 header 会被静默忽略
+   * - 鉴权 header 只来自请求级 headers、`getAccessToken` 或 refresh / store 直重试写回
    */
   headersProvider?: () => Record<string, string> | Promise<Record<string, string>>;
 
@@ -223,7 +223,12 @@ export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> =
   refreshAccessToken?: () => T | Promise<T>;
 
   /**
-   * 不触发 refresh token 流程的请求路径列表。
+   * 会话无关请求路径列表。
+   *
+   * 命中后：
+   * - 不触发 refresh
+   * - 不触发 onAuthFailure
+   * - 不禁止首次主会话 token 注入（完全无鉴权请用请求级 Authorization: ""）
    *
    * 仅 exact / prefix 匹配，不是任意子串 includes，也不做中间段滑动匹配。
    * 例如配置 `/auth` 会匹配 `/auth`、`/auth/login`，

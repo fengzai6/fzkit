@@ -160,6 +160,38 @@ describe("normalizeTokenResult", () => {
     expect(result.expiresAt).toBeInstanceOf(Date);
     expect(result.expiresAt!.getTime()).toBe(date.getTime());
   });
+
+  it("expiresAt 为脏类型（boolean/array/object/symbol/function）→ expiresAt: null，不 TypeError", () => {
+    const dirtyValues = [
+      true,
+      false,
+      ["2024-01-01"],
+      { at: 1 },
+      Symbol("expires"),
+      () => Date.now(),
+    ] as const;
+
+    for (const dirty of dirtyValues) {
+      expect(() =>
+        normalizeTokenResult({ token: "abc", expiresAt: dirty } as any),
+      ).not.toThrow();
+      expect(
+        normalizeTokenResult({ token: "abc", expiresAt: dirty } as any),
+      ).toEqual({
+        token: "abc",
+        expiresAt: null,
+      });
+    }
+  });
+
+  it("expiresAt 为 NaN / Infinity → expiresAt: null", () => {
+    expect(
+      normalizeTokenResult({ token: "abc", expiresAt: Number.NaN } as any),
+    ).toEqual({ token: "abc", expiresAt: null });
+    expect(
+      normalizeTokenResult({ token: "abc", expiresAt: Number.POSITIVE_INFINITY } as any),
+    ).toEqual({ token: "abc", expiresAt: null });
+  });
 });
 
 describe("extractBareAccessToken", () => {

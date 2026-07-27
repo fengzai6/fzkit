@@ -250,16 +250,17 @@ describe('createHttpClient / retry', () => {
       expect(getAccessToken).not.toHaveBeenCalled();
     });
 
-    it('headersProvider 从空 Authorization 变为非空后，401 使用当前鉴权状态恢复', async () => {
-      let headerCall = 0;
+    it('5xx 重试后主会话 401：忽略 headersProvider 鉴权 header，仍可 store 直重试', async () => {
+      let storeToken = 'store-token';
       const refreshAccessToken = vi.fn(async () => 'new-token');
       const authorizations: string[] = [];
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'store-token',
+        getAccessToken: async () => storeToken,
         refreshAccessToken,
         headersProvider: async () => ({
-          Authorization: headerCall++ === 0 ? '' : 'Bearer explicit-token',
+          Authorization: 'Bearer provider-token',
+          'x-trace-id': 'trace-retry',
         }),
         retryPolicy: {
           maxRetries: 1,
@@ -273,6 +274,7 @@ describe('createHttpClient / retry', () => {
       });
       queueCustomHandler(async (config) => {
         authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        storeToken = 'store-token-v2';
         throw { status: 401 };
       });
       queueCustomHandler(async (config) => {
@@ -283,17 +285,15 @@ describe('createHttpClient / retry', () => {
       await expect(http.get('/profile')).resolves.toMatchObject({
         data: { ok: true },
       });
-      // 当前显式 token 与 store 不同，先按既有策略使用 store 最新 token 直重试。
       expect(refreshAccessToken).not.toHaveBeenCalled();
       expect(authorizations).toEqual([
-        '',
-        'Bearer explicit-token',
         'Bearer store-token',
+        'Bearer store-token',
+        'Bearer store-token-v2',
       ]);
     });
 
-    it('headersProvider 从非空 Authorization 变为空后，401 保持匿名意图', async () => {
-      let headerCall = 0;
+    it('请求级显式空 Authorization 在 5xx 重试后遇 401 仍保持匿名意图', async () => {
       const refreshAccessToken = vi.fn(async () => 'new-token');
       const authorizations: string[] = [];
       const http = createHttpClient({
@@ -301,7 +301,7 @@ describe('createHttpClient / retry', () => {
         getAccessToken: async () => 'store-token',
         refreshAccessToken,
         headersProvider: async () => ({
-          Authorization: headerCall++ === 0 ? 'Bearer explicit-token' : '',
+          Authorization: 'Bearer provider-token',
         }),
         retryPolicy: {
           maxRetries: 1,
@@ -322,11 +322,15 @@ describe('createHttpClient / retry', () => {
         return { status: 200, data: { ok: true }, config };
       });
 
-      await expect(http.get('/profile')).rejects.toMatchObject({
+      await expect(
+        http.get('/profile', {
+          headers: { Authorization: '' },
+        }),
+      ).rejects.toMatchObject({
         response: { status: 401 },
       });
       expect(refreshAccessToken).not.toHaveBeenCalled();
-      expect(authorizations).toEqual(['Bearer explicit-token', '']);
+      expect(authorizations).toEqual(['', '']);
     });
 
     it('用户取消（CanceledError）不会触发通用重试', async () => {
