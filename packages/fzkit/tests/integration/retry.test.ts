@@ -250,6 +250,85 @@ describe('createHttpClient / retry', () => {
       expect(getAccessToken).not.toHaveBeenCalled();
     });
 
+    it('headersProvider 从空 Authorization 变为非空后，401 使用当前鉴权状态恢复', async () => {
+      let headerCall = 0;
+      const refreshAccessToken = vi.fn(async () => 'new-token');
+      const authorizations: string[] = [];
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken: async () => 'store-token',
+        refreshAccessToken,
+        headersProvider: async () => ({
+          Authorization: headerCall++ === 0 ? '' : 'Bearer explicit-token',
+        }),
+        retryPolicy: {
+          maxRetries: 1,
+          retryDelay: () => 0,
+        },
+      });
+
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        throw { status: 500 };
+      });
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        throw { status: 401 };
+      });
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        return { status: 200, data: { ok: true }, config };
+      });
+
+      await expect(http.get('/profile')).resolves.toMatchObject({
+        data: { ok: true },
+      });
+      // 当前显式 token 与 store 不同，先按既有策略使用 store 最新 token 直重试。
+      expect(refreshAccessToken).not.toHaveBeenCalled();
+      expect(authorizations).toEqual([
+        '',
+        'Bearer explicit-token',
+        'Bearer store-token',
+      ]);
+    });
+
+    it('headersProvider 从非空 Authorization 变为空后，401 保持匿名意图', async () => {
+      let headerCall = 0;
+      const refreshAccessToken = vi.fn(async () => 'new-token');
+      const authorizations: string[] = [];
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken: async () => 'store-token',
+        refreshAccessToken,
+        headersProvider: async () => ({
+          Authorization: headerCall++ === 0 ? 'Bearer explicit-token' : '',
+        }),
+        retryPolicy: {
+          maxRetries: 1,
+          retryDelay: () => 0,
+        },
+      });
+
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        throw { status: 500 };
+      });
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        throw { status: 401 };
+      });
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        return { status: 200, data: { ok: true }, config };
+      });
+
+      await expect(http.get('/profile')).rejects.toMatchObject({
+        response: { status: 401 },
+      });
+      expect(refreshAccessToken).not.toHaveBeenCalled();
+      expect(authorizations).toEqual(['Bearer explicit-token', '']);
+    });
+
     it('用户取消（CanceledError）不会触发通用重试', async () => {
       let attempt = 0;
       const http = createHttpClient({

@@ -503,12 +503,14 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
       });
       const http2 = createHttpClient({
         axiosConfig: { baseURL: "/api2" },
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
       });
 
       let releaseRefresh!: () => void;
@@ -610,6 +612,7 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: async () => "old",
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
         onAuthFailure: onAuthFailure1,
       });
       const http2 = createHttpClient({
@@ -617,6 +620,7 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: async () => "old",
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
         onAuthFailure: onAuthFailure2,
       });
 
@@ -764,12 +768,14 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
       });
       const http2 = createHttpClient({
         axiosConfig: { baseURL: "/api2" },
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
       });
 
       queueAxiosError({ status: 401 });
@@ -809,6 +815,7 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: async () => "old",
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
         onAuthFailure: onAuthFailure1,
         onError: onError1,
       });
@@ -817,6 +824,7 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: async () => "old",
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
         onAuthFailure: onAuthFailure2,
         onError: onError2,
       });
@@ -903,6 +911,7 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
         // 类型上互斥，运行时通过断言模拟误传
         refreshCooldownMs: 1_000,
       } as unknown as Parameters<typeof createHttpClient>[0]);

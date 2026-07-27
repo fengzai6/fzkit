@@ -9,6 +9,92 @@ import {
 } from "../test-utils/http-test-server";
 
 describe("release hardening / http-client", () => {
+  it("外部 refreshManager 缺少 refreshScopeKey 时立即报错", () => {
+    const shared = new TokenRefreshManager(15_000);
+
+    expect(() =>
+      createHttpClient({
+        axiosConfig: { baseURL: "/api" },
+        getAccessToken: async () => "token",
+        refreshAccessToken: async () => "new-token",
+        refreshManager: shared,
+      } as any),
+    ).toThrow("refreshScopeKey is required when refreshManager is provided");
+  });
+
+  it("同一 refreshManager 绑定不同 refreshScopeKey 时立即报错", () => {
+    const shared = new TokenRefreshManager(15_000);
+
+    createHttpClient({
+      axiosConfig: { baseURL: "/tenant-a" },
+      getAccessToken: async () => "a",
+      refreshAccessToken: async () => "a-new",
+      refreshManager: shared,
+      refreshScopeKey: "tenant-a",
+    });
+
+    expect(() =>
+      createHttpClient({
+        axiosConfig: { baseURL: "/tenant-b" },
+        getAccessToken: async () => "b",
+        refreshAccessToken: async () => "b-new",
+        refreshManager: shared,
+        refreshScopeKey: "tenant-b",
+      }),
+    ).toThrow("TokenRefreshManager cannot be shared across different refreshScopeKey values");
+  });
+
+  it("同一 refreshManager 使用相同 refreshScopeKey 时允许创建多个 client", () => {
+    const shared = new TokenRefreshManager(15_000);
+    const refreshScopeKey = Symbol("same-auth-scope");
+    const createClient = (baseURL: string) =>
+      createHttpClient({
+        axiosConfig: { baseURL },
+        getAccessToken: async () => "token",
+        refreshAccessToken: async () => "new-token",
+        refreshManager: shared,
+        refreshScopeKey,
+      });
+
+    expect(() => {
+      createClient("/service-a");
+      createClient("/service-b");
+    }).not.toThrow();
+  });
+
+  it("冷却期内 store token 未变化时直接失败，不使用旧 token 重试", async () => {
+    const shared = new TokenRefreshManager(15_000);
+    const refreshAccessToken = vi.fn(async () => "new-token");
+    const http = createHttpClient({
+      axiosConfig: { baseURL: "/api" },
+      getAccessToken: async () => "old-token",
+      refreshAccessToken,
+      refreshManager: shared,
+      refreshScopeKey: "test-auth-scope",
+    });
+
+    queueAxiosError({ status: 401 });
+    queueCustomHandler(async (config) => ({
+      status: 200,
+      data: { ok: true },
+      config,
+    }));
+    await http.get("/first");
+
+    let replayAuthorization: string | undefined;
+    queueAxiosError({ status: 401 });
+    queueCustomHandler(async (config) => {
+      replayAuthorization = getHeader(config.headers, "Authorization");
+      return { status: 200, data: { ok: true }, config };
+    });
+
+    await expect(http.get("/second")).rejects.toMatchObject({
+      response: { status: 401 },
+    });
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(replayAuthorization).toBeUndefined();
+  });
+
   it("refreshAccessToken 内同 client 再 401 时应失败而不是死锁", async () => {
     let refreshCalls = 0;
     const http = createHttpClient({
@@ -90,12 +176,14 @@ describe("release hardening / http-client", () => {
       getAccessToken: async () => accessToken,
       refreshAccessToken,
       refreshManager: shared,
+      refreshScopeKey: "test-auth-scope",
     });
     const httpB = createHttpClient({
       axiosConfig: { baseURL: "/service-b" },
       getAccessToken: async () => accessToken,
       refreshAccessToken,
       refreshManager: shared,
+      refreshScopeKey: "test-auth-scope",
     });
 
     queueMatchedHandler(
@@ -182,15 +270,14 @@ describe("release hardening / http-client", () => {
     });
   });
 
-  it("refreshAccessToken 内 await 后再发同 client 请求 401：不保证防死锁（可能 timeout）", async () => {
+  it("refreshAccessToken 内 await 后再发同 client 请求 401：不保证防死锁（浏览器无 async context）", async () => {
     let refreshCalls = 0;
     const http = createHttpClient({
       axiosConfig: { baseURL: "/api" },
       getAccessToken: async () => "old-access",
       refreshAccessToken: async () => {
         refreshCalls += 1;
-        // 先 yield：depth 已降，异步嵌套不再带 __insideRefreshAccessToken
-        // 文档约束：仅保证同步启动的嵌套请求；异步嵌套可能自等待
+        // await 后 depth 已降：可能自等待；应 skipRefreshUrls / 裸 axios
         await wait(0);
         await http.get("/nested-async");
         return "new-access";
@@ -209,7 +296,58 @@ describe("release hardening / http-client", () => {
     ]);
 
     expect(refreshCalls).toBeGreaterThanOrEqual(1);
-    // 锁定：不应“假装成功”；当前实现允许 rejected 或 timeout
+    // 契约：不应假装成功；允许 rejected 或 timeout（已知限制）
+    expect(result).not.toBe("resolved");
+  });
+
+  it("refreshAccessToken 内 await 另一共享 manager client 且对方 401：不保证防死锁", async () => {
+    const shared = new TokenRefreshManager(15_000);
+    let refreshA = 0;
+
+    const httpB = createHttpClient({
+      axiosConfig: { baseURL: "/b" },
+      getAccessToken: async () => "b-old",
+      refreshAccessToken: async () => "b-new",
+      refreshManager: shared,
+      refreshScopeKey: "test-auth-scope",
+    });
+
+    const httpA = createHttpClient({
+      axiosConfig: { baseURL: "/a" },
+      getAccessToken: async () => "a-old",
+      refreshAccessToken: async () => {
+        refreshA += 1;
+        await wait(0);
+        await httpB.get("/from-a-refresh");
+        return "a-new";
+      },
+      refreshManager: shared,
+      refreshScopeKey: "test-auth-scope",
+    });
+
+    queueMatchedHandler(
+      (config) => String(config.baseURL) === "/a" && config.url === "/outer",
+      async () => {
+        throw { status: 401, data: { message: "a" } };
+      },
+    );
+    queueMatchedHandler(
+      (config) => String(config.baseURL) === "/b" && config.url === "/from-a-refresh",
+      async () => {
+        throw { status: 401, data: { message: "b" } };
+      },
+    );
+
+    const result = await Promise.race([
+      httpA.get("/outer").then(
+        () => "resolved" as const,
+        () => "rejected" as const,
+      ),
+      wait(400).then(() => "timeout" as const),
+    ]);
+
+    expect(refreshA).toBe(1);
+    // 跨 client 异步再入：浏览器无法区分嵌套与并发 join，可能 timeout
     expect(result).not.toBe("resolved");
   });
 
@@ -271,12 +409,14 @@ describe("release hardening / http-client", () => {
       getAccessToken: async () => accessToken,
       refreshAccessToken,
       refreshManager: shared,
+      refreshScopeKey: "test-auth-scope",
     });
     const httpC = createHttpClient({
       axiosConfig: { baseURL: "/service-c" },
       getAccessToken: async () => accessToken,
       refreshAccessToken,
       refreshManager: shared,
+      refreshScopeKey: "test-auth-scope",
     });
 
     let releaseA!: () => void;
@@ -398,6 +538,7 @@ describe("release hardening / http-client", () => {
       getAccessToken: async () => accessToken,
       refreshAccessToken,
       refreshManager: shared,
+      refreshScopeKey: "test-auth-scope",
       onAuthFailure,
     });
     const httpC = createHttpClient({
@@ -405,6 +546,7 @@ describe("release hardening / http-client", () => {
       getAccessToken: async () => accessToken,
       refreshAccessToken,
       refreshManager: shared,
+      refreshScopeKey: "test-auth-scope",
       onAuthFailure,
     });
 
@@ -509,5 +651,115 @@ describe("release hardening / http-client", () => {
     expect(onAuthFailure).not.toHaveBeenCalled();
     expect(aHits).toBe(4);
     expect(cHits).toBe(2);
+  });
+
+  it("脏 getAccessToken 类型不抛 TypeError，请求仍可完成（空 token 不注入）", async () => {
+    for (const dirty of [0, false, true, { token: 12345 }] as const) {
+      const http = createHttpClient({
+        axiosConfig: { baseURL: "/api" },
+        getAccessToken: async () => dirty as any,
+      });
+
+      let authorization: string | undefined = "unset";
+      queueCustomHandler(async (config) => {
+        authorization = getHeader(config.headers, "Authorization");
+        return { status: 200, data: { ok: true }, config };
+      });
+
+      await expect(http.get("/profile")).resolves.toMatchObject({
+        data: { ok: true },
+      });
+      expect(authorization === undefined || authorization === "").toBe(true);
+    }
+  });
+
+  it("共享 manager 鉴权失败：多 waiter 全部 reject 且无 unhandled rejection", async () => {
+    const shared = new TokenRefreshManager(15_000);
+    const onAuthA = vi.fn(async () => {});
+    const onAuthB = vi.fn(async () => {});
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      const httpA = createHttpClient({
+        axiosConfig: { baseURL: "/a" },
+        getAccessToken: async () => "a",
+        refreshAccessToken: async () => {
+          await wait(30);
+          const err = Object.assign(new Error("refresh dead"), {
+            isAxiosError: true,
+            response: { status: 401, data: {} },
+          });
+          throw err;
+        },
+        refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
+        onAuthFailure: onAuthA,
+      });
+      const httpB = createHttpClient({
+        axiosConfig: { baseURL: "/b" },
+        getAccessToken: async () => "b",
+        refreshAccessToken: async () => "b-new",
+        refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
+        onAuthFailure: onAuthB,
+      });
+
+      queueMatchedHandler(
+        (config) => String(config.baseURL) === "/a",
+        async () => {
+          throw { status: 401, data: { where: "a" } };
+        },
+      );
+      queueMatchedHandler(
+        (config) => String(config.baseURL) === "/b",
+        async () => {
+          throw { status: 401, data: { where: "b" } };
+        },
+      );
+
+      const results = await Promise.allSettled([
+        httpA.get("/x"),
+        (async () => {
+          await wait(5);
+          return httpB.get("/x");
+        })(),
+      ]);
+
+      // 给 microtask/unhandled 探测留一点时间
+      await wait(20);
+
+      expect(results.every((item) => item.status === "rejected")).toBe(true);
+      expect(onAuthA).toHaveBeenCalledTimes(1);
+      // 设计：共享 refresh 事务只触发 owner 的 onAuthFailure
+      expect(onAuthB).toHaveBeenCalledTimes(0);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("显式 Authorization 空串遇 401：不自动 refresh 成 store token 成功", async () => {
+    const refresh = vi.fn(async () => "new-token");
+    const http = createHttpClient({
+      axiosConfig: { baseURL: "/api" },
+      getAccessToken: async () => "store-token",
+      refreshAccessToken: refresh,
+    });
+
+    queueAxiosError({ status: 401, data: { message: "unauthorized" } });
+    queueCustomHandler(async (config) => ({
+      status: 200,
+      data: { auth: getHeader(config.headers, "Authorization") },
+      config,
+    }));
+
+    await expect(
+      http.get("/profile", { headers: { Authorization: "" } }),
+    ).rejects.toBeTruthy();
+    expect(refresh).not.toHaveBeenCalled();
   });
 });

@@ -5,7 +5,7 @@
  */
 import type { InternalAxiosRequestConfig } from "axios";
 import axios, { AxiosError } from "axios";
-import { DEFAULT_RETRY_DELAY_CAP } from "../constants";
+import { DEFAULT_MAX_RETRIES_CAP, DEFAULT_RETRY_DELAY_CAP } from "../constants";
 import type { RequestRetryState } from "../types/common";
 import type { RetryPolicy } from "../types/http-client-options";
 
@@ -52,8 +52,13 @@ export const resolveRetryPolicy = (
     return null;
   }
 
-  const maxRetries = retryPolicy.maxRetries ?? 0;
+  const rawMaxRetries = retryPolicy.maxRetries ?? 0;
+  if (typeof rawMaxRetries !== "number" || !Number.isFinite(rawMaxRetries)) {
+    return null;
+  }
 
+  // 先取整再判断是否启用；超过硬上限则 clamp，避免请求风暴。
+  const maxRetries = Math.min(Math.floor(rawMaxRetries), DEFAULT_MAX_RETRIES_CAP);
   if (maxRetries <= 0) {
     return null;
   }

@@ -558,7 +558,7 @@ describe("createHttpClient edge cases", () => {
     expect(onAuthFailure).toHaveBeenCalledTimes(1);
   });
 
-  it("onAuthFailure 抛错时会透出回调错误而不是原始鉴权错误", async () => {
+  it("onAuthFailure 抛错时透出回调错误，并通过 cause 保留原始鉴权错误", async () => {
     const onAuthFailure = vi.fn(async () => {
       throw new Error("cleanup failed");
     });
@@ -573,8 +573,18 @@ describe("createHttpClient edge cases", () => {
 
     queueAxiosError({ status: 401, data: { message: "unauthorized" } });
 
-    await expect(http.get("/profile")).rejects.toMatchObject({
-      message: "cleanup failed",
+    const err = await http.get("/profile").then(
+      () => {
+        throw new Error("expected reject");
+      },
+      (error: unknown) => error as Error & { cause?: unknown; isAxiosError?: boolean },
+    );
+
+    expect(err).toMatchObject({ message: "cleanup failed" });
+    expect(err.cause).toMatchObject({
+      isAxiosError: true,
+      message: "Request failed",
+      response: { status: 401 },
     });
 
     expect(onAuthFailure).toHaveBeenCalledTimes(1);

@@ -10,7 +10,12 @@ import type { AccessTokenResult } from './types/token';
 import { cloneDeep } from './utils/common';
 import { cloneError, invokeOnError, normalizeError } from './utils/error';
 import { defaultIsRefreshFailure, resolveRetryPolicy, shouldSkipRefresh } from './utils/refresh';
-import { extractBareAccessToken, formatAccessToken, isTokenExpiringSoon, normalizeTokenResult } from './utils/token';
+import {
+  extractBareAccessToken,
+  formatAccessToken,
+  isTokenExpiringSoon,
+  normalizeTokenResult,
+} from './utils/token';
 
 export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult>(
   options: HttpClientOptions<T>
@@ -37,10 +42,22 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     ...definedOptions,
   };
 
-  // refreshManager 与 refreshCooldownMs 在类型上互斥；若运行时同时传入（如 JS/类型断言），以 refreshManager 为准
+  // 外部 manager 必须显式绑定唯一鉴权域，运行时也校验 JS / 类型断言绕过。
+  if (options.refreshManager) {
+    if (
+      typeof options.refreshScopeKey !== 'string' &&
+      typeof options.refreshScopeKey !== 'symbol'
+    ) {
+      throw new Error('refreshScopeKey is required when refreshManager is provided');
+    }
+    options.refreshManager.bindScope(options.refreshScopeKey);
+  }
+
   const refreshManager =
     options.refreshManager ?? new TokenRefreshManager(options.refreshCooldownMs);
   const refreshOwner = Symbol('http-client-refresh-owner');
+  // 仅保护 refresh 回调【同步段】嵌套（+ 当前 microtask）。浏览器优先，无 ALS。
+  // await 后再发不保证；外部并发 waiter 不进 runOwnRefreshTask，可 join。
   let refreshAccessTokenDepth = 0;
   const refreshEnabled = options.refreshAccessToken !== undefined;
   const resolvedRetryPolicy = resolveRetryPolicy(options.retryPolicy);
@@ -70,7 +87,16 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   });
 
   const handleAuthFailure = async (error?: unknown) => {
-    await resolvedOptions.onAuthFailure?.(error);
+    try {
+      await resolvedOptions.onAuthFailure?.(error);
+    } catch (callbackError) {
+      // 保留原始鉴权错误，避免 logout 副作用错误完全覆盖诊断信息
+      const sideEffectError = normalizeError(callbackError);
+      if (error !== undefined && (sideEffectError as Error & { cause?: unknown }).cause == null) {
+        (sideEffectError as Error & { cause?: unknown }).cause = error;
+      }
+      throw sideEffectError;
+    }
   };
 
   const rejectWithError = async (error: unknown, type: ErrorContext['type']) => {
@@ -79,7 +105,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     return Promise.reject(finalError);
   };
 
-  const refreshAccessToken = async (): Promise<AccessTokenResult | typeof REFRESH_SKIPPED> => {
+  const runOwnRefreshTask = async (): Promise<AccessTokenResult> => {
     const requestRefreshAccessToken = resolvedOptions.refreshAccessToken;
 
     if (!refreshEnabled || !requestRefreshAccessToken) {
@@ -94,45 +120,62 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
     };
 
-    // TokenRefreshManager 共享 Promise：成功结果可共享，失败需为每个 waiter 分叉错误实例
+    // depth 只覆盖回调同步段 + 当前微任务（浏览器安全，无 Node ALS）：
+    // - 同步嵌套 http.get → depth>0 → 401 短路
+    // - await 后再发不保证；应用 skipRefreshUrls / 裸 axios
+    // - 外部并发 waiter 不进本函数，可 join in-flight
+    let result: AccessTokenResult;
     try {
-      return await refreshManager.runRefresh(async () => {
-        let result: AccessTokenResult;
+      let refreshResult: T | Promise<T>;
+      refreshAccessTokenDepth += 1;
+      try {
+        refreshResult = requestRefreshAccessToken();
+      } finally {
+        queueMicrotask(() => {
+          refreshAccessTokenDepth -= 1;
+        });
+      }
+      result = await refreshResult;
+    } catch (error) {
+      const normalizedError = normalizeError(error);
+      const isAuthFailure = resolvedOptions.isRefreshFailure(error);
 
-        try {
-          let refreshResult: T | Promise<T>;
-          refreshAccessTokenDepth += 1;
-          try {
-            refreshResult = requestRefreshAccessToken();
-          } finally {
-            // 保留到本轮微任务结束，覆盖 refresh 回调内同步发起的同 client 请求；
-            // 之后正常新来的业务请求仍可作为 waiter 复用 in-flight refresh。
-            queueMicrotask(() => {
-              refreshAccessTokenDepth -= 1;
-            });
-          }
-          result = await refreshResult;
-        } catch (error) {
-          const normalizedError = normalizeError(error);
-          const isAuthFailure = resolvedOptions.isRefreshFailure(error);
+      if (isAuthFailure) {
+        await rejectRefreshAuthFailure();
+      }
 
-          if (isAuthFailure) {
-            await rejectRefreshAuthFailure();
-          }
+      // 非鉴权失败（如网络错误 / 编程错误），不调用 handleAuthFailure
+      throw await invokeOnError(normalizedError, { type: 'refresh' }, resolvedOptions.onError);
+    }
 
-          // 非鉴权失败（如网络错误 / 编程错误），不调用 handleAuthFailure
-          throw await invokeOnError(normalizedError, { type: 'refresh' }, resolvedOptions.onError);
-        }
+    const { token } = normalizeTokenResult(result);
 
-        const { token } = normalizeTokenResult(result);
+    // 空 token 视为刷新鉴权失败：不写冷却，不重试业务请求
+    if (!token) {
+      await rejectRefreshAuthFailure();
+    }
 
-        // 空 token 视为刷新鉴权失败：不写冷却，不重试业务请求
-        if (!token) {
-          await rejectRefreshAuthFailure();
-        }
+    return result;
+  };
 
-        return result;
-      }, refreshOwner);
+  const refreshAccessToken = async (): Promise<AccessTokenResult | typeof REFRESH_SKIPPED> => {
+    const requestRefreshAccessToken = resolvedOptions.refreshAccessToken;
+
+    if (!refreshEnabled || !requestRefreshAccessToken) {
+      throw new Error(DEFAULT_MESSAGES.refreshDisabled);
+    }
+
+    // TokenRefreshManager 共享 Promise：成功结果可共享，失败需为每个 waiter 分叉错误实例。
+    // 先拿到 shared promise 再挂一个 no-op catch：即使某个 waiter 没及时 await，
+    // 也不会把 rejection 泄漏成 unhandledRejection。
+    const sharedRefreshPromise = refreshManager.runRefresh(
+      () => runOwnRefreshTask(),
+      refreshOwner
+    );
+    void sharedRefreshPromise.catch(() => {});
+
+    try {
+      return await sharedRefreshPromise;
     } catch (error) {
       throw cloneError(error);
     }
@@ -174,6 +217,11 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       return rejectUnauthorizedAfterLatestToken(config, originalError);
     }
 
+    // 显式空 Authorization：调用方意图匿名/无凭证，401 不自动 refresh 成 store token
+    if (config.__explicitEmptyAuthorization) {
+      return rejectUnauthorizedAfterLatestToken(config, originalError);
+    }
+
     const usedToken = config.__accessTokenUsed ?? '';
     const latestFromStore = normalizeTokenResult(await resolvedOptions.getAccessToken()).token;
 
@@ -190,17 +238,42 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       token = latestFromStore;
       config.__authStoreRetried = true;
     } else {
-      config.__authRetried = true;
       const joinedOtherClientRefresh =
         refreshManager.isRefreshing() && refreshManager.getRefreshingOwner() !== refreshOwner;
       const refreshResult = await refreshAccessToken();
 
-      // 冷却期或共享到其他 client 的 refresh 时，使用当前 client 的 token 源，避免跨域串 token
-      const tokenSource =
-        refreshResult === REFRESH_SKIPPED || joinedOtherClientRefresh
-          ? await resolvedOptions.getAccessToken()
-          : refreshResult;
-      token = normalizeTokenResult(tokenSource).token;
+      if (refreshResult === REFRESH_SKIPPED) {
+        // 冷却跳过时要求 store 已写回最近一次 refresh 的 token。
+        const storeToken = normalizeTokenResult(await resolvedOptions.getAccessToken()).token;
+        const lastRefreshToken = normalizeTokenResult(
+          refreshManager.getLastRefreshResult()
+        ).token;
+        if (!storeToken) {
+          // store 已清空时继续进入统一登录过期处理。
+          config.__authRetried = true;
+        } else if (
+          storeToken !== usedToken ||
+          (lastRefreshToken && storeToken === lastRefreshToken)
+        ) {
+          token = storeToken;
+          config.__authRetried = true;
+        } else {
+          return rejectUnauthorizedAfterLatestToken(config, originalError);
+        }
+      } else if (joinedOtherClientRefresh) {
+        // 同鉴权域 waiter 必须从共享 store 读到 leader 写回的新 token。
+        // 未变化说明共享契约未满足，直接失败，禁止旧 token 重试或跨域补刷。
+        const storeToken = normalizeTokenResult(await resolvedOptions.getAccessToken()).token;
+        if (storeToken && storeToken !== usedToken) {
+          token = storeToken;
+          config.__authRetried = true;
+        } else {
+          return rejectUnauthorizedAfterLatestToken(config, originalError);
+        }
+      } else {
+        token = normalizeTokenResult(refreshResult).token;
+        config.__authRetried = true;
+      }
     }
 
     // 冷却跳过或刷新结果为空 token 时，不再重试原请求
@@ -232,6 +305,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       return config;
     }
 
+    // 同步嵌套保护：refresh 回调同步段内 depth>0 → inside，401 短路。
     if (refreshAccessTokenDepth > 0) {
       config.__insideRefreshAccessToken = true;
     }
@@ -264,6 +338,9 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     config.headers = headers;
 
     const currentAuthorization = headers.get(resolvedOptions.accessTokenHeaderName);
+    // headersProvider / 通用重试可能改变鉴权 header，每次准备都以最终 header 重算状态。
+    delete config.__accessTokenUsed;
+    delete config.__explicitEmptyAuthorization;
 
     // 仅在调用方未显式提供 header（undefined/null）时注入 token
     // 空字符串也视为显式控制，不覆盖
@@ -296,12 +373,14 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
         config.__accessTokenUsed = token;
         config.__tokenInjected = true;
       }
-    } else if (currentAuthorization != null && config.__accessTokenUsed == null) {
+    } else if (currentAuthorization != null) {
       // 显式 header / headersProvider 覆盖：记录实际发出的裸 token，供 401 stale 判断
-      config.__accessTokenUsed = extractBareAccessToken(
-        currentAuthorization,
-        resolvedOptions.accessTokenPrefix
-      );
+      const bare = extractBareAccessToken(currentAuthorization, resolvedOptions.accessTokenPrefix);
+      // 仅空串视为“显式无凭证”；非空显式 token 仍可走 store 直重试 / refresh
+      if (!bare) {
+        config.__explicitEmptyAuthorization = true;
+      }
+      config.__accessTokenUsed = bare;
     }
 
     config.__headersPrepared = true;

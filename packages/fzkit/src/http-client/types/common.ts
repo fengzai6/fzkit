@@ -29,6 +29,11 @@ export interface RequestRetryState {
    */
   __accessTokenUsed?: string;
   /**
+   * 调用方显式提供了空鉴权 header（Authorization: ""）。
+   * 401 时不自动 refresh / 注入 store token，避免把匿名意图改写成登录身份。
+   */
+  __explicitEmptyAuthorization?: boolean;
+  /**
    * 请求是在 refreshAccessToken 回调内部由同一 createHttpClient 发起。
    * 若该请求再遇到鉴权失败，不再进入 refresh，避免 refresh promise 自等待。
    */

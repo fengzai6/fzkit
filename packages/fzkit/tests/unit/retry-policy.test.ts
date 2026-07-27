@@ -107,6 +107,20 @@ describe("resolveRetryPolicy", () => {
     });
   });
 
+  it("maxRetries 超过硬上限时 clamp 到上限", () => {
+    const result = resolveRetryPolicy({ maxRetries: 10_000 });
+    expect(result?.maxRetries).toBe(10);
+  });
+
+  it("maxRetries 为 NaN/Infinity 时按 0 处理（禁用重试）", () => {
+    expect(resolveRetryPolicy({ maxRetries: Number.NaN })).toBeNull();
+    expect(resolveRetryPolicy({ maxRetries: Number.POSITIVE_INFINITY })).toBeNull();
+  });
+
+  it("maxRetries 为小于 1 的正小数时按 0 处理（禁用重试）", () => {
+    expect(resolveRetryPolicy({ maxRetries: 0.5 })).toBeNull();
+  });
+
   it("自定义 shouldRetry 和 retryDelay 会保留", () => {
     const customShouldRetry = () => true;
     const customRetryDelay = () => 500;
@@ -120,6 +134,4 @@ describe("resolveRetryPolicy", () => {
     expect(result?.shouldRetry).toBe(customShouldRetry);
     expect(result?.retryDelay).toBe(customRetryDelay);
   });
-
-
 });

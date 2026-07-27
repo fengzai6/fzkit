@@ -260,6 +260,7 @@ describe('createHttpClient / auth-refresh', () => {
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: sharedManager,
+      refreshScopeKey: "test-auth-scope",
       onAuthFailure,
     });
 
@@ -268,6 +269,7 @@ describe('createHttpClient / auth-refresh', () => {
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: sharedManager,
+      refreshScopeKey: "test-auth-scope",
       onAuthFailure,
     });
 
@@ -318,6 +320,7 @@ describe('createHttpClient / auth-refresh', () => {
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: sharedManager,
+      refreshScopeKey: "test-auth-scope",
     });
 
     const http2 = createHttpClient({
@@ -325,6 +328,7 @@ describe('createHttpClient / auth-refresh', () => {
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: sharedManager,
+      refreshScopeKey: "test-auth-scope",
     });
 
     queueAxiosError({ status: 401, data: { message: 'unauthorized' } });

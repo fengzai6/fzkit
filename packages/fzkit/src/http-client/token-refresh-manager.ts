@@ -3,14 +3,43 @@ import type { AccessTokenResult } from "./types/token";
 /** @internal 冷却期内跳过刷新时的哨兵值，不对业务侧开放。 */
 export const REFRESH_SKIPPED = Symbol("REFRESH_SKIPPED");
 
+const DEFAULT_COOLDOWN_MS = 15_000;
+
+const normalizeCooldownMs = (cooldownMs: number | undefined): number => {
+  if (cooldownMs === undefined) {
+    return DEFAULT_COOLDOWN_MS;
+  }
+  // NaN / Infinity / 负数静默归一默认，避免永久 skip 或冷却失效
+  if (typeof cooldownMs !== "number" || !Number.isFinite(cooldownMs) || cooldownMs < 0) {
+    return DEFAULT_COOLDOWN_MS;
+  }
+  return cooldownMs;
+};
+
 export class TokenRefreshManager {
   private refreshingPromise: Promise<AccessTokenResult> | null = null;
   private refreshingOwner: symbol | null = null;
   private lastRefreshTime: number | null = null;
+  private lastRefreshResult: AccessTokenResult = null;
   private readonly cooldownMs: number;
+  private refreshScopeKey: string | symbol | null = null;
 
-  constructor(cooldownMs = 15_000) {
-    this.cooldownMs = cooldownMs;
+  constructor(cooldownMs = DEFAULT_COOLDOWN_MS) {
+    this.cooldownMs = normalizeCooldownMs(cooldownMs);
+  }
+
+  /** @internal 绑定共享 manager 所属的唯一鉴权域。 */
+  bindScope(refreshScopeKey: string | symbol): void {
+    if (this.refreshScopeKey === null) {
+      this.refreshScopeKey = refreshScopeKey;
+      return;
+    }
+
+    if (this.refreshScopeKey !== refreshScopeKey) {
+      throw new Error(
+        "TokenRefreshManager cannot be shared across different refreshScopeKey values",
+      );
+    }
   }
 
   /** @internal 供 createHttpClient 内部调用。 */
@@ -21,6 +50,11 @@ export class TokenRefreshManager {
   /** @internal 供 createHttpClient 内部判断共享 refresh 是否来自同一 client。 */
   getRefreshingOwner(): symbol | null {
     return this.refreshingOwner;
+  }
+
+  /** @internal 供 createHttpClient 校验冷却期内 token store 是否已写回。 */
+  getLastRefreshResult(): AccessTokenResult {
+    return this.lastRefreshResult;
   }
 
   /** @internal 供 createHttpClient 内部调用。 */
@@ -42,6 +76,7 @@ export class TokenRefreshManager {
         try {
           const result = await task();
           this.lastRefreshTime = Date.now();
+          this.lastRefreshResult = result;
           return result;
         } finally {
           this.refreshingPromise = null;

@@ -15,3 +15,6 @@ export const DEFAULT_REFRESH_BUFFER_MS = 0;
 
 /** Default retry delay cap (ms) */
 export const DEFAULT_RETRY_DELAY_CAP = 30000;
+
+/** maxRetries 硬上限（不含首次请求），防止配置成请求风暴 */
+export const DEFAULT_MAX_RETRIES_CAP = 10;

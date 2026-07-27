@@ -221,12 +221,14 @@ describe("adversarial / auth-edge", () => {
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: shared,
+      refreshScopeKey: "test-auth-scope",
     });
     const http2 = createHttpClient({
       axiosConfig: { baseURL: "/api2" },
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: shared,
+      refreshScopeKey: "test-auth-scope",
     });
 
     queueAxiosError({ status: 401 });

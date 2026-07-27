@@ -136,7 +136,10 @@ import {
 说明：
 
 - `getAccessToken` 返回空值 / 空字符串 / `{ token: null|undefined }` 时，不注入鉴权 header
+- `getAccessToken` 返回非 string 脏类型（number/boolean 等）时，安全归一为空 token，不抛 TypeError
 - 调用方显式传入鉴权 header（含空字符串）时，工厂不覆盖
+- 调用方显式传入**空**鉴权 header（`Authorization: ""`）后遇 401：不自动 refresh / 注入 store token（避免匿名意图被改写）
+- 非空显式 Authorization 仍可走 store 直重试 / refresh
 - `headersProvider` 返回的 headers 会覆盖同名默认注入项
 - 鉴权刷新后的重试请求中，新 token 优先，不会被 `headersProvider` 的旧 Authorization 覆盖
 
@@ -161,7 +164,8 @@ const http = createHttpClient({
 | `refreshAccessToken` | - | 刷新逻辑，返回类型与 `getAccessToken` 一致 |
 | `shouldRefreshByResponse` | `() => false` | 通过业务响应判断是否需要刷新 |
 | `refreshCooldownMs` | `15000` | 刷新成功后的冷却期；与 `refreshManager` **互斥** |
-| `refreshManager` | 内部实例 | 多客户端共享刷新状态；与 `refreshCooldownMs` **互斥**，冷却在 `new TokenRefreshManager(ms)` 配置 |
+| `refreshManager` | 内部实例 | 多客户端共享刷新状态；与 `refreshCooldownMs` 互斥，传入时必须同时传 `refreshScopeKey` |
+| `refreshScopeKey` | - | 外部共享 manager 的鉴权域标识；同一 manager 的所有 client 必须严格相等 |
 | `unauthorizedStatusCode` | `401` | 触发刷新流程的 HTTP 状态码 |
 | `refreshFailureCodes` | `[]` | 仅用于 refresh 失败判定的业务 code |
 | `isRefreshFailure` | 内置默认 | 判断 refresh 是否已到需要登出的程度 |
@@ -177,12 +181,14 @@ const http = createHttpClient({
 import { createHttpClient, TokenRefreshManager } from "fzkit/http-client";
 
 const sharedManager = new TokenRefreshManager(15_000);
+const refreshScopeKey = Symbol("primary-auth");
 
 const http1 = createHttpClient({
   axiosConfig: { baseURL: "/api1" },
   getAccessToken: () => tokenStore.accessToken,
   refreshAccessToken: () => tokenStore.refresh(),
   refreshManager: sharedManager,
+  refreshScopeKey,
   onAuthFailure: () => tokenStore.logout(),
 });
 
@@ -191,6 +197,7 @@ const http2 = createHttpClient({
   getAccessToken: () => tokenStore.accessToken,
   refreshAccessToken: () => tokenStore.refresh(),
   refreshManager: sharedManager,
+  refreshScopeKey,
   onAuthFailure: () => tokenStore.logout(),
 });
 ```
@@ -214,7 +221,7 @@ const http = createHttpClient({
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `retryPolicy.maxRetries` | `0` | 最大重试次数（不含首次） |
+| `retryPolicy.maxRetries` | `0` | 最大重试次数（不含首次；向下取整；硬上限 10） |
 | `retryPolicy.shouldRetry` | 网络错误或 5xx（取消不重试） | 是否重试 |
 | `retryPolicy.retryDelay` | 指数退避，上限 30s | 重试延迟；非有限/负数按 0ms；回调抛错停止重试并走 `onError` |
 | `dedupePolicy.enabled` | `false` | 是否启用 in-flight GET 合并 |
@@ -340,19 +347,26 @@ refreshFailureCodes: [1001002],
 
 创建共享的 `TokenRefreshManager`，通过 `refreshManager` 注入给多个 `createHttpClient` 实例。
 
-共享 manager 表示**同一鉴权域**（不要跨 tenant / 跨 token 源共享）：
+共享 manager 表示**同一鉴权域**，不支持跨 tenant / 跨 token 源共享：
 
+- 传入外部 `refreshManager` 时必须同时传 `refreshScopeKey`
+- 同一 manager 的所有 client 必须使用严格相等的 `refreshScopeKey`；缺失或不一致会在创建 client 时立即抛错
+- 不同 tenant / token 源必须使用各自的 `TokenRefreshManager`
 - 一次合并 refresh 事务的鉴权失败只会触发一次 `onAuthFailure`
 - 使用发起该次 refresh 的 client 回调
 - 所有共享 client **必须**使用同一 token 数据源与等价 logout 行为
 - join 他 client 的 in-flight refresh 后，waiter 通过自己的 `getAccessToken()` 取最新 token（依赖 store 已由 leader 更新）
+- join 后 store token 未变化时直接失败，不会用旧 token 重试或执行另一个 client 的 refresh
+- `TokenRefreshManager` 构造参数非法（`NaN` / `Infinity` / 负数）会归一为默认 `15000`
 - `refreshManager` 与 `refreshCooldownMs` 互斥；共享时冷却只能在 `new TokenRefreshManager(ms)` 配置
 - 某个服务在最新 token 下仍持续 401 时，只会失败该服务请求，不会拖垮其他服务，也不会无限 refresh
 
-`refreshAccessToken` 回调内若再用同一 client 发请求：
+`refreshAccessToken` 回调内若再用 client 发请求：
 
-- 仅保证**同步启动**的嵌套请求不会死锁（401 / `shouldRefreshByResponse` 都会短路）
-- 回调内先 `await` 再发请求可能自等待；应同步启动，或走 `skipRefreshUrls` / 裸 axios
+- **仅保证同步启动**的嵌套请求不会死锁（401 / `shouldRefreshByResponse` 短路）
+- 回调内先 `await` 再发请求（同 client 或共享 manager 的另一 client）**可能自等待**；浏览器无法安全区分「嵌套再入」与「并发 waiter」
+- 外部并发业务请求仍可 join 同一次 in-flight refresh
+- **推荐**：refresh 接口走 `skipRefreshUrls` 或裸 `axios`，不要在 refresh 回调里用同一套 client 打需鉴权接口
 
 ### 6. 请求级如何临时关闭 dedupe？
 

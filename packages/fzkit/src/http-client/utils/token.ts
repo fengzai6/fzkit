@@ -13,26 +13,38 @@ export const formatAccessToken = (prefix: string, token: string) => {
   return normalizedPrefix ? `${normalizedPrefix} ${token}` : token;
 };
 
+const toSafeTokenString = (value: unknown): string => {
+  // 只接受 string；其它脏类型安全降级为空串，避免 `.trim is not a function`
+  if (typeof value !== "string") {
+    return "";
+  }
+  return value.trim();
+};
+
 /**
  * 标准化 token 结果，提取 token 和 expiresAt。
  */
 export const normalizeTokenResult = (result: AccessTokenResult) => {
-  if (!result || typeof result === "string") {
-    return { token: (result ?? "").trim(), expiresAt: null };
+  if (result == null || typeof result === "string") {
+    return { token: toSafeTokenString(result), expiresAt: null };
   }
 
-  // 对象形态 token 也可能是 null/undefined，统一归一为空串，避免注入 "Bearer null"
-  const token = (result.token ?? "").trim();
+  if (typeof result !== "object") {
+    return { token: "", expiresAt: null };
+  }
+
+  // 对象形态 token 也可能是 null/undefined/脏类型，统一归一为空串，避免注入 "Bearer null"
+  const token = toSafeTokenString((result as { token?: unknown }).token);
 
   // 验证 expiresAt 是否为有效的时间值
-  const expiresAtValue = result.expiresAt;
+  const expiresAtValue = (result as { expiresAt?: unknown }).expiresAt;
 
   // 处理无效值：null、undefined、空字符串、0
   if (expiresAtValue == null || expiresAtValue === "" || expiresAtValue === 0) {
     return { token, expiresAt: null };
   }
 
-  const expiresAtDate = new Date(expiresAtValue);
+  const expiresAtDate = new Date(expiresAtValue as string | number | Date);
 
   // 检查是否为 Invalid Date
   if (Number.isNaN(expiresAtDate.getTime())) {

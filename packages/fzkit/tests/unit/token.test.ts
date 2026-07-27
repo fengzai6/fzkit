@@ -73,6 +73,38 @@ describe("normalizeTokenResult", () => {
     });
   });
 
+  it("非 string 原始值（number/boolean/array）→ 安全归一为空 token，不 TypeError", () => {
+    for (const dirty of [0, false, true, 123, ["x"]] as const) {
+      expect(normalizeTokenResult(dirty as any)).toEqual({
+        token: "",
+        expiresAt: null,
+      });
+    }
+  });
+
+  it("对象 token 为非 string → 安全归一为空 token，不 TypeError", () => {
+    for (const dirty of [0, false, true, 12345, { nested: 1 }, ["t"]] as const) {
+      const result = normalizeTokenResult({
+        token: dirty,
+        expiresAt: Date.now() + 60_000,
+      } as any);
+      expect(result.token).toBe("");
+      // expiresAt 仍可独立解析；脏的是 token，不是 expiresAt
+      expect(result.expiresAt === null || result.expiresAt instanceof Date).toBe(true);
+    }
+  });
+
+  it("空白字符串 token → trim 后为空", () => {
+    expect(normalizeTokenResult("  \t  ")).toEqual({
+      token: "",
+      expiresAt: null,
+    });
+    expect(normalizeTokenResult({ token: "  \t  " } as any)).toEqual({
+      token: "",
+      expiresAt: null,
+    });
+  });
+
   it("expiresAt 为 0 → expiresAt: null", () => {
     expect(normalizeTokenResult({ token: "abc", expiresAt: 0 })).toEqual({
       token: "abc",

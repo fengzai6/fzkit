@@ -19,7 +19,12 @@ import {
  */
 describe("createHttpClient / dedupe adversarial key", () => {
   const createDedupeHttp = (
-    options?: Partial<Parameters<typeof createHttpClient>[0]>,
+    options?: Partial<
+      Omit<
+        Parameters<typeof createHttpClient>[0],
+        "refreshCooldownMs" | "refreshManager" | "refreshScopeKey"
+      >
+    >,
   ) =>
     createHttpClient({
       getAccessToken: async () => "",

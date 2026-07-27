@@ -48,7 +48,12 @@ declare module 'axios' {
  * 重试策略配置。
  */
 export interface RetryPolicy {
-  /** 最大重试次数（不含首次请求）。默认 0（不重试）。 */
+  /**
+   * 最大重试次数（不含首次请求）。默认 0（不重试）。
+   * 硬上限 10：更大的值会被 clamp，防止配置成请求风暴。
+   * 非整数会向下取整；取整后小于 1 时视为未启用。
+   * 非有限数（NaN/Infinity）或负数视为未启用。
+   */
   maxRetries?: number;
 
   /**
@@ -69,7 +74,7 @@ export interface RetryPolicy {
 /**
  * refresh 冷却配置：二选一，不可同时传。
  * - 仅传 refreshCooldownMs：工厂内部创建 TokenRefreshManager
- * - 仅传 refreshManager：使用外部共享 manager（冷却由其构造参数决定）
+ * - 传 refreshManager + refreshScopeKey：使用外部共享 manager（冷却由其构造参数决定）
  */
 type HttpClientRefreshControl =
   | {
@@ -83,6 +88,7 @@ type HttpClientRefreshControl =
        */
       refreshCooldownMs?: number;
       refreshManager?: never;
+      refreshScopeKey?: never;
     }
   | {
       refreshCooldownMs?: never;
@@ -97,8 +103,14 @@ type HttpClientRefreshControl =
        * - 一次合并 refresh 事务的鉴权失败只会触发一次 onAuthFailure
        * - 使用发起该次 refresh 的 client 回调
        * - 共享 client 必须使用同一 token 数据源与等价 logout 行为
+       * - 所有共享 client 必须传入相同的 refreshScopeKey
        */
-      refreshManager?: TokenRefreshManager;
+      refreshManager: TokenRefreshManager;
+      /**
+       * 共享 manager 所属的鉴权域标识。
+       * 同一 manager 的所有 client 必须使用严格相等的 key。
+       */
+      refreshScopeKey: string | symbol;
     };
 
 /**
