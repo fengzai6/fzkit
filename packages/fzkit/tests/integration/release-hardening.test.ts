@@ -681,7 +681,13 @@ describe("release hardening / http-client", () => {
     const onUnhandled = (reason: unknown) => {
       unhandled.push(reason);
     };
-    process.on("unhandledRejection", onUnhandled);
+    // 包 tsconfig 仅引入 vitest/globals，不引入 node types；避免直接引用 process 全局
+    type ProcessLike = {
+      on(event: "unhandledRejection", listener: (reason: unknown) => void): void;
+      off(event: "unhandledRejection", listener: (reason: unknown) => void): void;
+    };
+    const nodeProcess = (globalThis as unknown as { process: ProcessLike }).process;
+    nodeProcess.on("unhandledRejection", onUnhandled);
 
     try {
       const httpA = createHttpClient({
@@ -738,7 +744,7 @@ describe("release hardening / http-client", () => {
       expect(onAuthB).toHaveBeenCalledTimes(0);
       expect(unhandled).toEqual([]);
     } finally {
-      process.off("unhandledRejection", onUnhandled);
+      nodeProcess.off("unhandledRejection", onUnhandled);
     }
   });
 
