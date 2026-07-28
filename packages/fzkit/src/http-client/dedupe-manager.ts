@@ -50,7 +50,7 @@ export class DedupeManager {
 
   /**
    * 默认的 key 生成器。
-   * 由 lower-case method + baseURL + url + 稳定序列化 params + headersProvider 快照组成。
+   * 由 lower-case method + baseURL + url + 稳定序列化 params + headersProvider 快照 + 鉴权指纹组成。
    */
   private defaultGenerateKey(config: AxiosRequestConfig): string {
     const method = (config.method ?? "get").toLowerCase();

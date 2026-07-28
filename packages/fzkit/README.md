@@ -131,9 +131,9 @@ import {
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `accessTokenHeaderName` | `"Authorization"` | token 注入 header 名 |
+| `accessTokenHeaderName` | `"Authorization"` | token 注入 / 显式鉴权判定使用的 header 名 |
 | `accessTokenPrefix` | `"Bearer"` | token 前缀 |
-| `headersProvider` | - | 每次请求动态注入 headers（可 async） |
+| `headersProvider` | - | 每次请求动态注入 headers（可 async）；不得提供鉴权 header |
 | `refreshBufferMs` | `0` | 提前刷新窗口；`getAccessToken` 返回 `AccessTokenDetail` 时生效 |
 
 说明：
@@ -141,9 +141,12 @@ import {
 - `getAccessToken` 返回空值 / 空字符串 / `{ token: null|undefined }` 时，不注入鉴权 header
 - `getAccessToken` 返回非 string 脏类型（number/boolean 等）时，安全归一为空 token，不抛 TypeError
 - `expiresAt` 仅接受有效 `Date` / `string` / finite `number`；其余脏类型安全归一为 `null`
-- 调用方显式传入鉴权 header（含空字符串）时，工厂不覆盖
-- 请求级显式鉴权（空串匿名 / 非空第三方 token）遇 401：不 refresh、不注入 store token、不 `onAuthFailure`
-- 未写 `Authorization` 的主会话路径：可注入 store token；启用 refresh 时 401 先 refresh，未启用则 `onAuthFailure`
+- 调用方显式传入 `accessTokenHeaderName` 对应 header（默认 `Authorization`，含空字符串）时，工厂不覆盖
+- 请求级显式鉴权（空串匿名 / 非空第三方 token）：
+  - 遇 401：不 refresh、不注入 store token、不 `onAuthFailure`
+  - 即使 `shouldRefreshByResponse` 返回 true：也不 refresh、不注入 store token
+- 未写鉴权 header 的主会话路径：可注入 store token；启用 refresh 时 401 先 refresh，未启用则 `onAuthFailure`
+- 自定义 `accessTokenHeaderName`（如 `X-Access-Token`）后，显式鉴权 / 注入 / provider 忽略都改看该字段（大小写不敏感）
 - `headersProvider` **不得**提供 `accessTokenHeaderName`（大小写不敏感）；若返回同名 header 会被静默忽略
 - 鉴权 header 只来自：请求级 headers、`getAccessToken`、refresh / store 直重试写回
 
@@ -166,7 +169,7 @@ const http = createHttpClient({
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `refreshAccessToken` | - | 刷新逻辑，返回类型与 `getAccessToken` 一致 |
-| `shouldRefreshByResponse` | `() => false` | 通过业务响应判断是否需要刷新 |
+| `shouldRefreshByResponse` | `() => false` | 业务响应触发刷新；仅主会话路径生效，显式鉴权 / `skipRefreshUrls` 会忽略 |
 | `refreshCooldownMs` | `15000` | 刷新成功后的冷却期；与 `refreshManager` **互斥** |
 | `refreshManager` | 内部实例 | 多客户端共享刷新状态；与 `refreshCooldownMs` 互斥，传入时必须同时传 `refreshScopeKey` |
 | `refreshScopeKey` | - | 外部共享 manager 的鉴权域标识；同一 manager 的所有 client 必须严格相等 |
@@ -299,7 +302,8 @@ const http = createHttpClient({
 1. `axios.create(axiosConfig)`
 2. 请求拦截：注入 token、合并 `headersProvider`
 3. 成功响应：
-   - `shouldRefreshByResponse` 判断是否刷新
+   - 主会话路径下 `shouldRefreshByResponse` 判断是否刷新
+   - 显式鉴权 / `skipRefreshUrls` 即使返回 true 也不 refresh
    - `onBusinessResponse` 处理业务响应
    - 返回原始 `AxiosResponse`
 4. 失败响应：
@@ -337,6 +341,7 @@ const http = createHttpClient({
 - 请求级显式 `Authorization`（空串或非空）
 - 命中 `skipRefreshUrls`
 - 已启用刷新且业务请求在“最新 token”下仍 401
+- 显式鉴权请求即使 `shouldRefreshByResponse` 返回 true
 
 如果你们后端用业务 code 表示 refresh token 失效，推荐：
 

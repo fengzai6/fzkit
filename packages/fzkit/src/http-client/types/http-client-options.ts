@@ -12,10 +12,12 @@ export interface DedupePolicy {
 
   /**
    * 自定义合并 key 生成器。
-   * 默认：`method:baseURL:url:stableParams:headersProviderSnapshot`
+   * 默认：`method:baseURL:url:stableParams:headersProviderSnapshot:authFingerprint`
    *
-   * 默认实现仅纳入 `headersProvider()` 返回值快照（`config.__dedupeProviderHeaders`），
-   * 不纳入调用方 `config.headers` 或工厂注入的 token。
+   * 默认实现纳入：
+   * - `headersProvider()` 返回值快照（`config.__dedupeProviderHeaders`，已剔除鉴权 header）
+   * - 鉴权指纹（`config.__dedupeAuthFingerprint`：bare token / `__empty__` / `__none__`）
+   * 不纳入调用方 `config.headers` 原文。
    * params 稳定序列化支持 plain object / array / URLSearchParams / Date / Map / Set；
    * 循环引用会抛错，避免误合并。
    */
@@ -138,6 +140,11 @@ export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> =
   /**
    * access token 注入到请求头时使用的字段名。
    * 默认 `Authorization`。
+   *
+   * 判定/注入/显式鉴权都按该字段名（axios header 大小写不敏感）：
+   * - 请求级显式传入该 header（含空串）→ 工厂不覆盖，401 / shouldRefreshByResponse 不走主会话恢复
+   * - `headersProvider` 返回同名 header → 静默忽略
+   * - 未显式传入时，由 `getAccessToken` / refresh 写回注入
    */
   accessTokenHeaderName?: string;
 
@@ -244,6 +251,11 @@ export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> =
 
   /**
    * 通过业务响应判断是否需要刷新 token。
+   *
+   * 仅主会话路径生效。以下请求即使返回 true 也不会 refresh / 注入 store token：
+   * - 请求级显式鉴权 header（空串或非空，字段名为 `accessTokenHeaderName`）
+   * - 命中 `skipRefreshUrls`
+   * - 未启用 `refreshAccessToken`
    */
   shouldRefreshByResponse?: (response: AxiosResponse<unknown>) => boolean;
 

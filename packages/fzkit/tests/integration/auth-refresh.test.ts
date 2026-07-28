@@ -357,6 +357,70 @@ describe('createHttpClient / auth-refresh', () => {
   });
 
 
+  it('显式 Authorization 命中 shouldRefreshByResponse：不 refresh、不注入 store token', async () => {
+    const refreshAccessToken = vi.fn(async () => 'from-refresh');
+    const onAuthFailure = vi.fn(async () => {});
+    const seenAuth: string[] = [];
+
+    const http = createHttpClient({
+      axiosConfig: { baseURL: '/api' },
+      getAccessToken: async () => 'store-token',
+      refreshAccessToken,
+      onAuthFailure,
+      shouldRefreshByResponse: (response) => {
+        const data = response.data as { code?: number };
+        return data.code === 40101;
+      },
+    });
+
+    queueCustomHandler(async (config) => {
+      seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
+      return { status: 200, data: { code: 40101, message: 'business expired' }, config };
+    });
+    queueCustomHandler(async (config) => {
+      seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
+      return { status: 200, data: { ok: true, auth: getHeader(config.headers, 'Authorization') }, config };
+    });
+
+    const response = await http.get('/partner', {
+      headers: { Authorization: 'Bearer third-party' },
+    });
+
+    expect(response.data).toEqual({ code: 40101, message: 'business expired' });
+    expect(refreshAccessToken).not.toHaveBeenCalled();
+    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(seenAuth).toEqual(['Bearer third-party']);
+  });
+
+  it('自定义 accessTokenHeaderName 下显式头命中 shouldRefreshByResponse 也不改写', async () => {
+    const refreshAccessToken = vi.fn(async () => 'from-refresh');
+    const getAccessToken = vi.fn(async () => 'store-token');
+    const seen: string[] = [];
+
+    const http = createHttpClient({
+      axiosConfig: { baseURL: '/api' },
+      getAccessToken,
+      refreshAccessToken,
+      accessTokenHeaderName: 'X-Access-Token',
+      accessTokenPrefix: 'Token',
+      shouldRefreshByResponse: () => true,
+    });
+
+    queueCustomHandler(async (config) => {
+      seen.push(getHeader(config.headers, 'X-Access-Token') ?? '');
+      return { status: 200, data: { code: 40101 }, config };
+    });
+
+    const response = await http.get('/partner', {
+      headers: { 'X-Access-Token': 'Token third-party' },
+    });
+
+    expect(response.data).toEqual({ code: 40101 });
+    expect(refreshAccessToken).not.toHaveBeenCalled();
+    expect(getAccessToken).not.toHaveBeenCalled();
+    expect(seen).toEqual(['Token third-party']);
+  });
+
   it('显式 Authorization 遇 401：不 refresh、不注入 store token、不 onAuthFailure', async () => {
     let accessToken = 'store-v1';
     const getAccessToken = vi.fn(async () => accessToken);

@@ -437,12 +437,18 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     async (response) => {
       const config = response.config as InternalAxiosRequestConfig & RequestRetryState;
 
-      // 与 401 分支对称：refresh 回调内同步发起的请求不再重入 refresh
+      // 与 401 分支对称：
+      // - refresh 回调内同步发起的请求不再重入 refresh
+      // - 显式鉴权 / skipRefreshUrls 不走主会话业务刷新
       if (
         resolvedOptions.shouldRefreshByResponse(response) &&
         refreshEnabled &&
         !config.__insideRefreshAccessToken &&
-        !shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config)
+        !shouldBypassSessionRecovery({
+          skipRefresh: shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config),
+          explicitAuthorization: config.__explicitAuthorization,
+          explicitEmptyAuthorization: config.__explicitEmptyAuthorization,
+        })
       ) {
         return retryAfterRefresh(config);
       }
