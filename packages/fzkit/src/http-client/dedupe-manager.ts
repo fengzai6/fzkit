@@ -1,12 +1,6 @@
 import type { AxiosRequestConfig } from "axios";
-import type { RequestRetryState } from "./types/common";
-
-/**
- * shared abort 原因。
- *
- * @internal
- */
-export type SharedAbortReason = "timeout" | "release";
+import { DEDUPE_AUTH_FINGERPRINT } from "./constants";
+import type { InternalAxiosRequestState } from "./types/common";
 
 /**
  * 共享 in-flight 请求的运行时状态。
@@ -31,7 +25,7 @@ export interface SharedPendingEntry<T = unknown> {
   /** 已关闭：不可再 join，防止 abort 后 race 复用 */
   closed: boolean;
   /** 关闭原因，供 consumer 映射错误语义 */
-  abortReason?: SharedAbortReason;
+  abortReason?: "timeout" | "release";
 }
 
 /**
@@ -57,10 +51,10 @@ export class DedupeManager {
     const baseURL = config.baseURL ?? "";
     const url = config.url ?? "";
     const sortedParams = this.stableSerialize(config.params);
-    const state = config as AxiosRequestConfig & RequestRetryState;
+    const state = config as AxiosRequestConfig & InternalAxiosRequestState;
     const providerHeaders = this.stableSerialize(state.__dedupeProviderHeaders ?? null);
     // 鉴权指纹：隔离主会话 / 显式 token / 匿名 in-flight GET
-    const authFingerprint = state.__dedupeAuthFingerprint ?? "__none__";
+    const authFingerprint = state.__dedupeAuthFingerprint ?? DEDUPE_AUTH_FINGERPRINT.none;
     return `${method}:${baseURL}:${url}:${sortedParams}:${providerHeaders}:${authFingerprint}`;
   }
 
@@ -77,6 +71,10 @@ export class DedupeManager {
       return value;
     }
 
+    if (seen.has(value)) {
+      throw new TypeError("Circular structure in dedupe key serialization");
+    }
+
     if (value instanceof Date) {
       return { __type: "Date", value: value.toISOString() };
     }
@@ -89,51 +87,57 @@ export class DedupeManager {
     }
 
     if (value instanceof Set) {
-      const items = Array.from(value).map((item) => this.normalizeForSerialize(item, seen));
-      return {
-        __type: "Set",
-        value: items
-          .map((item) => JSON.stringify(item))
-          .sort((a, b) => a.localeCompare(b))
-          .map((item) => JSON.parse(item) as unknown),
-      };
+      seen.add(value);
+      try {
+        const items = Array.from(value).map((item) => this.normalizeForSerialize(item, seen));
+        return {
+          __type: "Set",
+          value: items
+            .map((item) => JSON.stringify(item))
+            .sort((a, b) => a.localeCompare(b))
+            .map((item) => JSON.parse(item) as unknown),
+        };
+      } finally {
+        seen.delete(value);
+      }
     }
 
     if (value instanceof Map) {
-      const entries = Array.from(value.entries()).map(
-        ([key, nested]) =>
-          [
-            this.normalizeForSerialize(key, seen),
-            this.normalizeForSerialize(nested, seen),
-          ] as const,
-      );
-      return {
-        __type: "Map",
-        value: entries
-          .map(([key, nested]) => [JSON.stringify(key), key, nested] as const)
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([, key, nested]) => [key, nested]),
-      };
+      seen.add(value);
+      try {
+        const entries = Array.from(value.entries()).map(
+          ([key, nested]) =>
+            [
+              this.normalizeForSerialize(key, seen),
+              this.normalizeForSerialize(nested, seen),
+            ] as const,
+        );
+        return {
+          __type: "Map",
+          value: entries
+            .map(([key, nested]) => [JSON.stringify(key), key, nested] as const)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([, key, nested]) => [key, nested]),
+        };
+      } finally {
+        seen.delete(value);
+      }
     }
 
-    if (seen.has(value)) {
-      throw new TypeError("Circular structure in dedupe key serialization");
-    }
     seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item) => this.normalizeForSerialize(item, seen));
+      }
 
-    if (Array.isArray(value)) {
-      const normalized = value.map((item) => this.normalizeForSerialize(item, seen));
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, nested]) => [key, this.normalizeForSerialize(nested, seen)]),
+      );
+    } finally {
       seen.delete(value);
-      return normalized;
     }
-
-    const normalizedObject = Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, nested]) => [key, this.normalizeForSerialize(nested, seen)]),
-    );
-    seen.delete(value);
-    return normalizedObject;
   }
 
   /**
@@ -244,7 +248,7 @@ export class DedupeManager {
     }, remaining);
   }
 
-  private abortEntry(entry: SharedPendingEntry, reason: SharedAbortReason): void {
+  private abortEntry(entry: SharedPendingEntry, reason: "timeout" | "release"): void {
     if (entry.closed) {
       return;
     }

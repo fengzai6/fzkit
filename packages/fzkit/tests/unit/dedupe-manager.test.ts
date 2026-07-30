@@ -93,6 +93,34 @@ describe("DedupeManager", () => {
       ).toThrow(/circular|循环/i);
     });
 
+    it("自引用 Set params 抛出可控错误，不栈溢出", () => {
+      const manager = new DedupeManager();
+      const cyclic = new Set<unknown>();
+      cyclic.add(cyclic);
+
+      expect(() =>
+        manager.getKey({
+          method: "get",
+          url: "/profile",
+          params: cyclic,
+        }),
+      ).toThrow(/circular|循环/i);
+    });
+
+    it("自引用 Map params 抛出可控错误，不栈溢出", () => {
+      const manager = new DedupeManager();
+      const cyclic = new Map<string, unknown>();
+      cyclic.set("self", cyclic);
+
+      expect(() =>
+        manager.getKey({
+          method: "get",
+          url: "/profile",
+          params: cyclic,
+        }),
+      ).toThrow(/circular|循环/i);
+    });
+
     it("Set params 内容不同生成不同 key，顺序不同相同", () => {
       const manager = new DedupeManager();
       const a = manager.getKey({

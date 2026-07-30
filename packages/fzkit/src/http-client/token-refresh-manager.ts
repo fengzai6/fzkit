@@ -1,9 +1,8 @@
+import { DEFAULT_COOLDOWN_MS } from "./constants";
 import type { AccessTokenResult } from "./types/token";
 
 /** @internal 冷却期内跳过刷新时的哨兵值，不对业务侧开放。 */
 export const REFRESH_SKIPPED = Symbol("REFRESH_SKIPPED");
-
-const DEFAULT_COOLDOWN_MS = 15_000;
 
 const normalizeCooldownMs = (cooldownMs: number | undefined): number => {
   if (cooldownMs === undefined) {

@@ -1,7 +1,7 @@
 import type { InternalAxiosRequestConfig } from 'axios';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { RequestRetryState } from '../../src/http-client/types/common';
+import { InternalAxiosRequestState } from '../../src/http-client/types/common';
 import {
   defaultIsRefreshFailure,
   shouldBypassSessionRecovery,
@@ -9,12 +9,12 @@ import {
 } from '../../src/http-client/utils/refresh';
 
 const createRequestConfig = (
-  config: Partial<InternalAxiosRequestConfig & RequestRetryState> = {}
-): InternalAxiosRequestConfig & RequestRetryState => {
+  config: Partial<InternalAxiosRequestConfig & InternalAxiosRequestState> = {}
+): InternalAxiosRequestConfig & InternalAxiosRequestState => {
   return {
     headers: new AxiosHeaders(),
     ...config,
-  } as InternalAxiosRequestConfig & RequestRetryState;
+  } as InternalAxiosRequestConfig & InternalAxiosRequestState;
 };
 
 const makeAxiosError = (
@@ -132,7 +132,6 @@ describe('shouldBypassSessionRecovery', () => {
       shouldBypassSessionRecovery({
         skipRefresh: true,
         explicitAuthorization: false,
-        explicitEmptyAuthorization: false,
       }),
     ).toBe(true);
   });
@@ -142,14 +141,6 @@ describe('shouldBypassSessionRecovery', () => {
       shouldBypassSessionRecovery({
         skipRefresh: false,
         explicitAuthorization: true,
-        explicitEmptyAuthorization: false,
-      }),
-    ).toBe(true);
-    expect(
-      shouldBypassSessionRecovery({
-        skipRefresh: false,
-        explicitAuthorization: false,
-        explicitEmptyAuthorization: true,
       }),
     ).toBe(true);
   });
@@ -159,7 +150,6 @@ describe('shouldBypassSessionRecovery', () => {
       shouldBypassSessionRecovery({
         skipRefresh: false,
         explicitAuthorization: false,
-        explicitEmptyAuthorization: false,
       }),
     ).toBe(false);
   });

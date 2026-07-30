@@ -5,7 +5,7 @@ import type { AxiosResponse } from 'axios';
  *
  * @internal
  */
-export interface RequestRetryState {
+export interface InternalAxiosRequestState {
   /** 鉴权恢复重试标记：已走过 refresh（或冷却跳过）后的重放 */
   __authRetried?: boolean;
   /**
@@ -28,11 +28,6 @@ export interface RequestRetryState {
    * 用于判断 401 时 token 是否已落后于 store，避免误触发 refresh。
    */
   __accessTokenUsed?: string;
-  /**
-   * 调用方显式提供了空鉴权 header（Authorization: ""）。
-   * 401 时不自动 refresh / 注入 store token，避免把匿名意图改写成登录身份。
-   */
-  __explicitEmptyAuthorization?: boolean;
   /**
    * 调用方显式提供了鉴权 header（含空串与非空第三方 token）。
    * 表示非主会话路径：401 不 refresh、不注入 store token、不 onAuthFailure。

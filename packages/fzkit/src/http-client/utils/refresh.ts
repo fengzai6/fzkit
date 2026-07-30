@@ -5,8 +5,12 @@
  */
 import type { InternalAxiosRequestConfig } from "axios";
 import axios, { AxiosError } from "axios";
-import { DEFAULT_MAX_RETRIES_CAP, DEFAULT_RETRY_DELAY_CAP } from "../constants";
-import type { RequestRetryState } from "../types/common";
+import {
+  DEFAULT_MAX_RETRIES_CAP,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_RETRY_DELAY_CAP,
+} from "../constants";
+import type { InternalAxiosRequestState } from "../types/common";
 import type { RetryPolicy } from "../types/http-client-options";
 
 /**
@@ -39,7 +43,10 @@ export const defaultShouldRetry = (error: unknown): boolean => {
  * 指数退避：1000 * 2^retryCount，上限 30 秒。
  */
 export const defaultRetryDelay = (retryCount: number): number => {
-  return Math.min(1000 * Math.pow(2, retryCount), DEFAULT_RETRY_DELAY_CAP);
+  return Math.min(
+    DEFAULT_RETRY_BASE_DELAY_MS * Math.pow(2, retryCount),
+    DEFAULT_RETRY_DELAY_CAP,
+  );
 };
 
 /**
@@ -81,7 +88,7 @@ export const resolveRetryPolicy = (
  */
 export const shouldSkipRefresh = (
   skipRefreshUrls: string[],
-  config?: InternalAxiosRequestConfig & RequestRetryState,
+  config?: InternalAxiosRequestConfig & InternalAxiosRequestState,
 ) => {
   const requestUrl = config?.url;
 
@@ -153,11 +160,6 @@ export const defaultIsRefreshFailure = (
 export const shouldBypassSessionRecovery = (input: {
   skipRefresh: boolean;
   explicitAuthorization?: boolean;
-  explicitEmptyAuthorization?: boolean;
 }): boolean => {
-  return (
-    input.skipRefresh ||
-    input.explicitAuthorization === true ||
-    input.explicitEmptyAuthorization === true
-  );
+  return input.skipRefresh || input.explicitAuthorization === true;
 };

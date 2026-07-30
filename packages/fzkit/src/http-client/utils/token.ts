@@ -4,6 +4,7 @@
  * @internal
  */
 import type { AccessTokenResult } from "../types/token";
+import { DEDUPE_AUTH_FINGERPRINT } from "../constants";
 
 /**
  * 格式化 token（添加前缀）。
@@ -163,9 +164,9 @@ export const resolveAuthFingerprint = (
   prefix: string,
 ): string => {
   if (headerValue == null) {
-    return "__none__";
+    return DEDUPE_AUTH_FINGERPRINT.none;
   }
 
   const bareToken = extractBareAccessToken(headerValue, prefix);
-  return bareToken ? bareToken : "__empty__";
+  return bareToken ? bareToken : DEDUPE_AUTH_FINGERPRINT.empty;
 };
