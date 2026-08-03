@@ -73,7 +73,7 @@ console.log(profile.data);
 
 1. **token 存储完全交给业务侧**  
    库不内置 storage，只通过 `getAccessToken` / `refreshAccessToken` 读写。  
-   `refreshAccessToken` 返回新 token / `expiresAt` 时，业务必须写回 `getAccessToken` 使用的数据源。  
+   `refreshAccessToken` 返回新 token / `expiresAt` 时，业务必须写回 `getAccessToken` 使用的数据源。
    配置对象里的显式 `undefined` 字段会被忽略，不会覆盖默认值。
 
 2. **尽量保留 axios 语义**  
@@ -360,7 +360,7 @@ refreshFailureCodes: [1001002],
 - `/auth` 匹配 `/auth`、`/auth/login`
 - 不匹配 `/user/auth-history`、`/authorization`、`/api/auth/login`
 
-语义：命中后 401 不 refresh、不 `onAuthFailure`；**不**禁止首次主会话 token 注入。  
+语义：命中后 401 不 refresh、不 `onAuthFailure`；**不**禁止首次主会话 token 注入。
 完全无鉴权请求请显式传 `Authorization: ""`。
 
 ### 5. 多个 http 客户端如何共享一次刷新？
