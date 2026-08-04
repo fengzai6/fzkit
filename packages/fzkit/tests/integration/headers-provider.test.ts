@@ -79,7 +79,7 @@ describe('createHttpClient / headersProvider', () => {
       });
     });
 
-    it('headersProvider 返回的 Authorization 会覆盖默认注入的 token', async () => {
+    it('headersProvider 返回的 Authorization 会被忽略，仍注入 store token', async () => {
       const tokenStore = createTokenStore('default-token', 'test-refresh');
 
       const http = createHttpClient({
@@ -87,23 +87,30 @@ describe('createHttpClient / headersProvider', () => {
         getAccessToken: tokenStore.getAccessToken,
         headersProvider: () => ({
           Authorization: 'Bearer custom-token',
+          'x-trace-id': 'trace-1',
         }),
       });
 
-      let receivedAuthorization = '';
+      let receivedHeaders: Record<string, string> = {};
 
       queueCustomHandler(async (config) => {
-        receivedAuthorization = getHeader(config.headers, 'Authorization') ?? "";
+        receivedHeaders = {
+          Authorization: getHeader(config.headers, 'Authorization') ?? '',
+          'x-trace-id': getHeader(config.headers, 'x-trace-id') ?? '',
+        };
         return { status: 200, data: { ok: true }, config };
       });
 
       await http.get('/profile');
 
-      expect(receivedAuthorization).toBe('Bearer custom-token');
-      expect(tokenStore.getAccessToken).not.toHaveBeenCalled();
+      expect(receivedHeaders).toEqual({
+        Authorization: 'Bearer default-token',
+        'x-trace-id': 'trace-1',
+      });
+      expect(tokenStore.getAccessToken).toHaveBeenCalled();
     });
 
-    it('headersProvider 返回小写 authorization 时不会再读取本地 token', async () => {
+    it('headersProvider 返回小写 authorization 会被忽略，仍注入 store token', async () => {
       const tokenStore = createTokenStore('default-token', 'test-refresh');
 
       const http = createHttpClient({
@@ -111,20 +118,27 @@ describe('createHttpClient / headersProvider', () => {
         getAccessToken: tokenStore.getAccessToken,
         headersProvider: () => ({
           authorization: 'Bearer custom-token',
+          'x-trace-id': 'trace-2',
         }),
       });
 
-      let receivedAuthorization: unknown;
+      let receivedHeaders: Record<string, string> = {};
 
       queueCustomHandler(async (config) => {
-        receivedAuthorization = getHeader(config.headers, 'Authorization') ?? config.headers?.authorization;
+        receivedHeaders = {
+          Authorization: getHeader(config.headers, 'Authorization') ?? '',
+          'x-trace-id': getHeader(config.headers, 'x-trace-id') ?? '',
+        };
         return { status: 200, data: { ok: true }, config };
       });
 
       await http.get('/profile');
 
-      expect(receivedAuthorization).toBe('Bearer custom-token');
-      expect(tokenStore.getAccessToken).not.toHaveBeenCalled();
+      expect(receivedHeaders).toEqual({
+        Authorization: 'Bearer default-token',
+        'x-trace-id': 'trace-2',
+      });
+      expect(tokenStore.getAccessToken).toHaveBeenCalled();
     });
 
     it('未配置 headersProvider 时行为不变', async () => {
@@ -233,7 +247,7 @@ describe('createHttpClient / headersProvider', () => {
       });
     });
 
-    it('刷新后重试时 headersProvider 返回的旧 Authorization 不会覆盖新 token', async () => {
+    it('刷新后重试时 headersProvider 返回的鉴权 header 仍被忽略，新 token 生效', async () => {
       const tokenStore = createTokenStore('old-access', 'old-refresh');
       const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
 
@@ -241,7 +255,6 @@ describe('createHttpClient / headersProvider', () => {
         axiosConfig: { baseURL: '/api' },
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken,
-        // 模拟 store 尚未更新时 headersProvider 仍返回旧 Authorization
         headersProvider: () => ({
           Authorization: 'Bearer old-access',
           'x-trace-id': 'trace-after-refresh',
@@ -261,7 +274,7 @@ describe('createHttpClient / headersProvider', () => {
       queueCustomHandler(async (config) => {
         retriedHeaders = {
           Authorization: getHeader(config.headers, 'Authorization') ?? '',
-          'x-trace-id': config.headers?.['x-trace-id'],
+          'x-trace-id': getHeader(config.headers, 'x-trace-id') ?? '',
         };
         return { status: 200, data: { ok: true }, config };
       });
@@ -273,6 +286,37 @@ describe('createHttpClient / headersProvider', () => {
       expect(retriedHeaders).toEqual({
         Authorization: 'Bearer new-access',
         'x-trace-id': 'trace-after-refresh',
+      });
+    });
+
+    it('请求级显式 Authorization 优先，headersProvider 鉴权 header 被忽略', async () => {
+      const tokenStore = createTokenStore('default-token', 'test-refresh');
+
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken: tokenStore.getAccessToken,
+        headersProvider: () => ({
+          Authorization: 'Bearer provider-token',
+          'x-trace-id': 'trace-explicit',
+        }),
+      });
+
+      let receivedHeaders: Record<string, string> = {};
+      queueCustomHandler(async (config) => {
+        receivedHeaders = {
+          Authorization: getHeader(config.headers, 'Authorization') ?? '',
+          'x-trace-id': getHeader(config.headers, 'x-trace-id') ?? '',
+        };
+        return { status: 200, data: { ok: true }, config };
+      });
+
+      await http.get('/profile', {
+        headers: { Authorization: 'Bearer explicit-token' },
+      });
+
+      expect(receivedHeaders).toEqual({
+        Authorization: 'Bearer explicit-token',
+        'x-trace-id': 'trace-explicit',
       });
     });
   });

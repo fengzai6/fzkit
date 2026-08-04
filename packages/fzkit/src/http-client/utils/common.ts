@@ -96,3 +96,13 @@ export const subscribeCancel = (
     }
   };
 };
+
+
+/**
+ * 过滤对象中的显式 undefined，避免覆盖默认值。
+ */
+export const omitUndefinedOptions = <T extends Record<string, unknown>>(options: T): Partial<T> => {
+  return Object.fromEntries(
+    Object.entries(options).filter(([, value]) => value !== undefined),
+  ) as Partial<T>;
+};

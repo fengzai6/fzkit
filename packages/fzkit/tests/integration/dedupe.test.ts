@@ -1721,4 +1721,129 @@ describe('createHttpClient / dedupe', () => {
     });
 
   });
+
+  describe('dedupe 鉴权身份隔离', () => {
+    it('不同 store token 的同 URL GET 不合并', async () => {
+      let tokenCall = 0;
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken: async () => {
+          tokenCall += 1;
+          if (tokenCall === 1) {
+            // 卡住第一次 prepare，确保第二次以不同 token 进入 dedupe key
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            return 'token-a';
+          }
+          return 'token-b';
+        },
+        dedupePolicy: { enabled: true },
+      });
+
+      const auths: string[] = [];
+      queueCustomHandler(async (config) => {
+        auths.push(getHeader(config.headers, 'Authorization') ?? '');
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return {
+          status: 200,
+          data: { auth: getHeader(config.headers, 'Authorization') },
+          config,
+        };
+      });
+      queueCustomHandler(async (config) => {
+        auths.push(getHeader(config.headers, 'Authorization') ?? '');
+        return {
+          status: 200,
+          data: { auth: getHeader(config.headers, 'Authorization') },
+          config,
+        };
+      });
+
+      const firstPromise = http.get('/profile');
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const secondPromise = http.get('/profile');
+      const [first, second] = await Promise.all([firstPromise, secondPromise]);
+
+      expect(auths.sort()).toEqual(['Bearer token-a', 'Bearer token-b'].sort());
+      expect([first.data.auth, second.data.auth].sort()).toEqual(
+        ['Bearer token-a', 'Bearer token-b'].sort(),
+      );
+    });
+
+    it('显式 Authorization 与主会话 token 的同 URL GET 不合并', async () => {
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken: async () => 'store-token',
+        dedupePolicy: { enabled: true },
+      });
+
+      const auths: string[] = [];
+      queueCustomHandler(async (config) => {
+        auths.push(getHeader(config.headers, 'Authorization') ?? '');
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return {
+          status: 200,
+          data: { auth: getHeader(config.headers, 'Authorization') },
+          config,
+        };
+      });
+      queueCustomHandler(async (config) => {
+        auths.push(getHeader(config.headers, 'Authorization') ?? '');
+        return {
+          status: 200,
+          data: { auth: getHeader(config.headers, 'Authorization') },
+          config,
+        };
+      });
+
+      const [first, second] = await Promise.all([
+        http.get('/profile'),
+        http.get('/profile', {
+          headers: { Authorization: 'Bearer explicit-token' },
+        }),
+      ]);
+
+      expect(auths.sort()).toEqual(['Bearer explicit-token', 'Bearer store-token'].sort());
+      expect([first.data.auth, second.data.auth].sort()).toEqual(
+        ['Bearer explicit-token', 'Bearer store-token'].sort(),
+      );
+    });
+
+    it('显式空 Authorization 与主会话 token 的同 URL GET 不合并', async () => {
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken: async () => 'store-token',
+        dedupePolicy: { enabled: true },
+      });
+
+      const auths: string[] = [];
+      queueCustomHandler(async (config) => {
+        auths.push(getHeader(config.headers, 'Authorization') ?? '');
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return {
+          status: 200,
+          data: { auth: getHeader(config.headers, 'Authorization') ?? '' },
+          config,
+        };
+      });
+      queueCustomHandler(async (config) => {
+        auths.push(getHeader(config.headers, 'Authorization') ?? '');
+        return {
+          status: 200,
+          data: { auth: getHeader(config.headers, 'Authorization') ?? '' },
+          config,
+        };
+      });
+
+      const [first, second] = await Promise.all([
+        http.get('/profile'),
+        http.get('/profile', {
+          headers: { Authorization: '' },
+        }),
+      ]);
+
+      expect(auths.sort()).toEqual(['', 'Bearer store-token'].sort());
+      expect([first.data.auth, second.data.auth].sort()).toEqual(['', 'Bearer store-token'].sort());
+    });
+  });
+
 });

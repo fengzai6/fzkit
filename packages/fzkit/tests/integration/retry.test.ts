@@ -177,7 +177,7 @@ describe('createHttpClient / retry', () => {
         }
       );
       queueMatchedHandler(
-        (config) => config.url === '/refresh-trigger' && !(config as any)._retry,
+        (config) => config.url === '/refresh-trigger' && !(config as any).__authRetried,
         async () => {
           throw { status: 401, data: { message: 'unauthorized' } };
         }
@@ -194,7 +194,7 @@ describe('createHttpClient / retry', () => {
         })
       );
       queueMatchedHandler(
-        (config) => config.url === '/refresh-trigger' && !!(config as any)._retry,
+        (config) => config.url === '/refresh-trigger' && !!(config as any).__authRetried,
         async (config) => ({ status: 200, data: { ok: true }, config })
       );
       queueMatchedHandler(
@@ -248,6 +248,89 @@ describe('createHttpClient / retry', () => {
         'Bearer explicit-token',
       ]);
       expect(getAccessToken).not.toHaveBeenCalled();
+    });
+
+    it('5xx 重试后主会话 401：忽略 headersProvider 鉴权 header，仍可 store 直重试', async () => {
+      let storeToken = 'store-token';
+      const refreshAccessToken = vi.fn(async () => 'new-token');
+      const authorizations: string[] = [];
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken: async () => storeToken,
+        refreshAccessToken,
+        headersProvider: async () => ({
+          Authorization: 'Bearer provider-token',
+          'x-trace-id': 'trace-retry',
+        }),
+        retryPolicy: {
+          maxRetries: 1,
+          retryDelay: () => 0,
+        },
+      });
+
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        throw { status: 500 };
+      });
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        storeToken = 'store-token-v2';
+        throw { status: 401 };
+      });
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        return { status: 200, data: { ok: true }, config };
+      });
+
+      await expect(http.get('/profile')).resolves.toMatchObject({
+        data: { ok: true },
+      });
+      expect(refreshAccessToken).not.toHaveBeenCalled();
+      expect(authorizations).toEqual([
+        'Bearer store-token',
+        'Bearer store-token',
+        'Bearer store-token-v2',
+      ]);
+    });
+
+    it('请求级显式空 Authorization 在 5xx 重试后遇 401 仍保持匿名意图', async () => {
+      const refreshAccessToken = vi.fn(async () => 'new-token');
+      const authorizations: string[] = [];
+      const http = createHttpClient({
+        axiosConfig: { baseURL: '/api' },
+        getAccessToken: async () => 'store-token',
+        refreshAccessToken,
+        headersProvider: async () => ({
+          Authorization: 'Bearer provider-token',
+        }),
+        retryPolicy: {
+          maxRetries: 1,
+          retryDelay: () => 0,
+        },
+      });
+
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        throw { status: 500 };
+      });
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        throw { status: 401 };
+      });
+      queueCustomHandler(async (config) => {
+        authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
+        return { status: 200, data: { ok: true }, config };
+      });
+
+      await expect(
+        http.get('/profile', {
+          headers: { Authorization: '' },
+        }),
+      ).rejects.toMatchObject({
+        response: { status: 401 },
+      });
+      expect(refreshAccessToken).not.toHaveBeenCalled();
+      expect(authorizations).toEqual(['', '']);
     });
 
     it('用户取消（CanceledError）不会触发通用重试', async () => {

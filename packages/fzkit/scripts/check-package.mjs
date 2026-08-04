@@ -66,8 +66,9 @@ try {
   const filePaths = packed.files.map(({ path }) => path);
   const filePathSet = new Set(filePaths);
 
+  const { version: packageVersion } = require("../package.json");
   assert.equal(packed.name, "fzkit");
-  assert.equal(packed.version, "0.1.0");
+  assert.equal(packed.version, packageVersion);
 
   for (const path of REQUIRED_FILES) {
     assert(filePathSet.has(path), `npm 包缺少文件: ${path}`);

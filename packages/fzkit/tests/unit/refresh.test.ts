@@ -1,16 +1,20 @@
 import type { InternalAxiosRequestConfig } from 'axios';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { RequestRetryState } from '../../src/http-client/types/common';
-import { defaultIsRefreshFailure, shouldSkipRefresh } from '../../src/http-client/utils/refresh';
+import { InternalAxiosRequestState } from '../../src/http-client/types/common';
+import {
+  defaultIsRefreshFailure,
+  shouldBypassSessionRecovery,
+  shouldSkipRefresh,
+} from '../../src/http-client/utils/refresh';
 
 const createRequestConfig = (
-  config: Partial<InternalAxiosRequestConfig & RequestRetryState> = {}
-): InternalAxiosRequestConfig & RequestRetryState => {
+  config: Partial<InternalAxiosRequestConfig & InternalAxiosRequestState> = {}
+): InternalAxiosRequestConfig & InternalAxiosRequestState => {
   return {
     headers: new AxiosHeaders(),
     ...config,
-  } as InternalAxiosRequestConfig & RequestRetryState;
+  } as InternalAxiosRequestConfig & InternalAxiosRequestState;
 };
 
 const makeAxiosError = (
@@ -118,5 +122,35 @@ describe('defaultIsRefreshFailure', () => {
     const options = { unauthorizedStatusCode: 498, refreshFailureCodes: [] };
     expect(defaultIsRefreshFailure(makeAxiosError({ status: 498 }), options)).toBe(true);
     expect(defaultIsRefreshFailure(makeAxiosError({ status: 401 }), options)).toBe(false);
+  });
+});
+
+
+describe('shouldBypassSessionRecovery', () => {
+  it('skipRefreshUrls 命中时绕过会话恢复', () => {
+    expect(
+      shouldBypassSessionRecovery({
+        skipRefresh: true,
+        explicitAuthorization: false,
+      }),
+    ).toBe(true);
+  });
+
+  it('显式鉴权意图时绕过会话恢复', () => {
+    expect(
+      shouldBypassSessionRecovery({
+        skipRefresh: false,
+        explicitAuthorization: true,
+      }),
+    ).toBe(true);
+  });
+
+  it('主会话路径不绕过', () => {
+    expect(
+      shouldBypassSessionRecovery({
+        skipRefresh: false,
+        explicitAuthorization: false,
+      }),
+    ).toBe(false);
   });
 });

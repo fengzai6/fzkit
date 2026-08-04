@@ -43,7 +43,36 @@ describe("createHttpClient edge cases", () => {
 
     expect(refreshAccessToken).not.toHaveBeenCalled();
     expect(tokenStore.getRefreshToken).not.toHaveBeenCalled();
-    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
+  it("未启用 refresh 时，命中 skipRefreshUrls 的 401 也不触发 onAuthFailure", async () => {
+    const tokenStore = createTokenStore("old-access", "old-refresh");
+    const onAuthFailure = vi.fn(async () => {});
+
+    const http = createHttpClient({
+      axiosConfig: {
+        baseURL: "/api",
+      },
+      getAccessToken: tokenStore.getAccessToken,
+      onAuthFailure,
+      skipRefreshUrls: ["/auth/login"],
+    });
+
+    queueAxiosError({ status: 401, data: { message: "unauthorized" } });
+
+    const err = await http
+      .post("/auth/login", { account: "u", password: "p" })
+      .then(
+        () => {
+          throw new Error("expected request to fail");
+        },
+        (error) => error,
+      );
+
+    expect(err?.isAxiosError).toBe(true);
+    expect(err.response?.status).toBe(401);
+    expect(onAuthFailure).not.toHaveBeenCalled();
   });
 
   it("命中 skipRefreshUrls 时，业务响应触发刷新也不会执行 refresh", async () => {
@@ -222,9 +251,10 @@ describe("createHttpClient edge cases", () => {
     expect(tokenStore.setAccessToken).not.toHaveBeenCalled();
   });
 
-  it("重试后的业务响应再次命中刷新条件时会停止重试并退出登录", async () => {
+  it("重试后的业务响应再次命中刷新条件时只失败该请求，不退出登录", async () => {
     const tokenStore = createTokenStore("old-access", "old-refresh");
     const onAuthFailure = vi.fn(async () => {});
+    const onError = vi.fn();
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
 
     const http = createHttpClient({
@@ -233,6 +263,7 @@ describe("createHttpClient edge cases", () => {
       },
       getAccessToken: tokenStore.getAccessToken,
       onAuthFailure,
+      onError,
       refreshAccessToken,
       shouldRefreshByResponse: (response) => {
         const data = response.data as { code?: number };
@@ -257,14 +288,19 @@ describe("createHttpClient edge cases", () => {
     });
 
     await expect(http.get("/profile")).rejects.toMatchObject({
-      name: "Error",
-      message: "Login session has expired",
+      isAxiosError: true,
+      message: "Request failed with status code 401",
+      response: { status: 401 },
     });
 
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
     expect(tokenStore.setAccessToken).toHaveBeenCalledTimes(1);
     expect(tokenStore.setRefreshToken).toHaveBeenCalledWith("new-refresh");
-    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Request failed with status code 401" }),
+      { type: "request" },
+    );
   });
 
   it("refresh 进行中时新来的 401 请求会复用同一次 refresh", async () => {
@@ -293,7 +329,7 @@ describe("createHttpClient edge cases", () => {
     });
 
     queueMatchedHandler(
-      (config) => config.url === "/profile" && !(config as any)._retry,
+      (config) => config.url === "/profile" && !(config as any).__authRetried,
       async (config) => {
         const error = new Error("unauthorized") as Error & {
           config: any;
@@ -313,7 +349,7 @@ describe("createHttpClient edge cases", () => {
       },
     );
     queueMatchedHandler(
-      (config) => config.url === "/me" && !(config as any)._retry,
+      (config) => config.url === "/me" && !(config as any).__authRetried,
       async (config) => {
         const error = new Error("unauthorized") as Error & {
           config: any;
@@ -351,15 +387,18 @@ describe("createHttpClient edge cases", () => {
 
     const retriedAuthorizations: string[] = [];
 
+    const isAuthReplay = (config: any) =>
+      !!(config.__authRetried || config.__authStoreRetried);
+
     queueMatchedHandler(
-      (config) => config.url === "/profile" && !!(config as any)._retry,
+      (config) => config.url === "/profile" && isAuthReplay(config),
       async (config) => {
         retriedAuthorizations.push(getHeader(config.headers, "Authorization") ?? "");
         return { status: 200, data: { ok: "first" }, config };
       },
     );
     queueMatchedHandler(
-      (config) => config.url === "/me" && !!(config as any)._retry,
+      (config) => config.url === "/me" && isAuthReplay(config),
       async (config) => {
         retriedAuthorizations.push(getHeader(config.headers, "Authorization") ?? "");
         return { status: 200, data: { ok: "second" }, config };
@@ -548,7 +587,7 @@ describe("createHttpClient edge cases", () => {
     expect(onAuthFailure).toHaveBeenCalledTimes(1);
   });
 
-  it("onAuthFailure 抛错时会透出回调错误而不是原始鉴权错误", async () => {
+  it("onAuthFailure 抛错时透出回调错误，并通过 cause 保留原始鉴权错误", async () => {
     const onAuthFailure = vi.fn(async () => {
       throw new Error("cleanup failed");
     });
@@ -563,8 +602,18 @@ describe("createHttpClient edge cases", () => {
 
     queueAxiosError({ status: 401, data: { message: "unauthorized" } });
 
-    await expect(http.get("/profile")).rejects.toMatchObject({
-      message: "cleanup failed",
+    const err = await http.get("/profile").then(
+      () => {
+        throw new Error("expected reject");
+      },
+      (error: unknown) => error as Error & { cause?: unknown; isAxiosError?: boolean },
+    );
+
+    expect(err).toMatchObject({ message: "cleanup failed" });
+    expect(err.cause).toMatchObject({
+      isAxiosError: true,
+      message: "Request failed",
+      response: { status: 401 },
     });
 
     expect(onAuthFailure).toHaveBeenCalledTimes(1);
@@ -602,4 +651,38 @@ describe("createHttpClient edge cases", () => {
       { type: "request" },
     );
   });
+
+
+  it("skipRefreshUrls 显式 undefined 应回退默认 []，401 时正常 refresh 而不崩溃", async () => {
+    const tokenStore = createTokenStore("old-access", "old-refresh");
+    const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
+    const onAuthFailure = vi.fn(async () => {});
+
+    const http = createHttpClient({
+      axiosConfig: { baseURL: "/api" },
+      getAccessToken: tokenStore.getAccessToken,
+      refreshAccessToken,
+      onAuthFailure,
+      // 模拟 {...defaults, ...user} 后出现 undefined 字段
+      skipRefreshUrls: undefined as unknown as string[],
+      refreshFailureCodes: undefined as unknown as number[],
+    });
+
+    queueAxiosError({ status: 401, data: { message: "unauthorized" } });
+    queueResponse({
+      status: 200,
+      data: { accessToken: "new-access", refreshToken: "new-refresh" },
+    });
+    queueCustomHandler(async (config) => ({
+      status: 200,
+      data: { ok: true, auth: getHeader(config.headers, "Authorization") },
+      config,
+    }));
+
+    const response = await http.get("/profile");
+    expect(response.data).toEqual({ ok: true, auth: "Bearer new-access" });
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
 });

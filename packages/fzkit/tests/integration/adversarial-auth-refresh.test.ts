@@ -121,7 +121,7 @@ describe("adversarial / auth-refresh", () => {
         response: { status: 401 },
       });
       expect(skipRefresh).not.toHaveBeenCalled();
-      expect(onAuthFailure).toHaveBeenCalledTimes(2);
+      expect(onAuthFailure).not.toHaveBeenCalled();
 
       // 非 skip 路径：/user/auth-history、/authorization 应刷新
       // 使用独立 client + refreshCooldownMs:0，避免冷却影响后续断言
@@ -137,7 +137,7 @@ describe("adversarial / auth-refresh", () => {
         });
 
         queueMatchedHandler(
-          (config) => config.url === path && !(config as any)._retry,
+          (config) => config.url === path && !(config as any).__authRetried,
           async () => {
             throw { status: 401, data: { message: "unauthorized" } };
           },
@@ -154,7 +154,7 @@ describe("adversarial / auth-refresh", () => {
           }),
         );
         queueMatchedHandler(
-          (config) => config.url === path && !!(config as any)._retry,
+          (config) => config.url === path && !!(config as any).__authRetried,
           async (config) => ({
             status: 200,
             data: {
@@ -197,7 +197,7 @@ describe("adversarial / auth-refresh", () => {
       });
 
       expect(refreshAccessToken).not.toHaveBeenCalled();
-      expect(onAuthFailure).toHaveBeenCalledTimes(1);
+      expect(onAuthFailure).not.toHaveBeenCalled();
     });
   });
 
@@ -251,7 +251,7 @@ describe("adversarial / auth-refresh", () => {
       expect(onAuthFailure).toHaveBeenCalledTimes(1);
     });
 
-    it("errorMessages 可覆盖 refreshTokenExpired / loginExpired 文案", async () => {
+    it("errorMessages 可覆盖 refreshTokenExpired 文案", async () => {
       const onAuthFailure = vi.fn(async () => {});
 
       const httpEmpty = createHttpClient({
@@ -269,8 +269,9 @@ describe("adversarial / auth-refresh", () => {
         message: "刷新令牌已失效",
       });
 
+      // 刷新成功但业务仍 401 时，不再走 loginExpired；透传原始 401
       const tokenStore = createTokenStore("old-access", "old-refresh");
-      const httpRetryExpired = createHttpClient({
+      const httpRetryRejected = createHttpClient({
         axiosConfig: { baseURL: "/api" },
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken: createRefreshAccessToken(tokenStore),
@@ -282,10 +283,12 @@ describe("adversarial / auth-refresh", () => {
       });
       queueAxiosError({ status: 401 });
       queueResponse({ status: 200, data: { accessToken: "new-access" } });
-      queueAxiosError({ status: 401 });
-      await expect(httpRetryExpired.get("/profile")).rejects.toMatchObject({
-        message: "会话已过期",
+      queueAxiosError({ status: 401, data: { message: "still unauthorized" } });
+      await expect(httpRetryRejected.get("/profile")).rejects.toMatchObject({
+        isAxiosError: true,
+        response: { status: 401, data: { message: "still unauthorized" } },
       });
+      expect(onAuthFailure).toHaveBeenCalledTimes(1); // 仅 empty-token 那次
     });
 
     it("自定义 unauthorizedStatusCode 时，refresh 返回同状态码才算鉴权失败", async () => {
@@ -377,28 +380,36 @@ describe("adversarial / auth-refresh", () => {
       });
     });
 
-    it("headersProvider 返回空字符串 Authorization 时不会再读 store token", async () => {
+    it("headersProvider 返回空字符串 Authorization 会被忽略，仍读 store token", async () => {
       const getAccessToken = vi.fn(async () => "store-token");
       const http = createHttpClient({
         axiosConfig: { baseURL: "/api" },
         getAccessToken,
         headersProvider: () => ({
           Authorization: "",
+          "x-trace-id": "trace-ignore-auth",
         }),
       });
 
-      let authorization: unknown = "unset";
+      let headers: Record<string, string> = {};
       queueCustomHandler(async (config) => {
-        authorization = getHeader(config.headers, "Authorization") ?? "";
+        headers = {
+          Authorization: getHeader(config.headers, "Authorization") ?? "",
+          "x-trace-id": getHeader(config.headers, "x-trace-id") ?? "",
+        };
         return { status: 200, data: { ok: true }, config };
       });
 
       await http.get("/profile");
-      expect(authorization).toBe("");
-      expect(getAccessToken).not.toHaveBeenCalled();
+      expect(headers).toEqual({
+        Authorization: "Bearer store-token",
+        "x-trace-id": "trace-ignore-auth",
+      });
+      expect(getAccessToken).toHaveBeenCalled();
     });
 
     it("refresh 重试时 headersProvider 非 Authorization 头仍会刷新，且新 token 优先", async () => {
+      // store 与 provider 初始 token 一致，避免先走 store 直重试；直接 401 -> refresh -> 重放
       const tokenStore = createTokenStore("old-access", "old-refresh");
       let providerCalls = 0;
       const http = createHttpClient({
@@ -408,7 +419,7 @@ describe("adversarial / auth-refresh", () => {
         headersProvider: () => {
           providerCalls += 1;
           return {
-            Authorization: "Bearer stale-from-provider",
+            Authorization: "Bearer old-access",
             "x-request-id": `rid-${providerCalls}`,
           };
         },
@@ -424,7 +435,11 @@ describe("adversarial / auth-refresh", () => {
       queueCustomHandler(async (config) => {
         retried = {
           Authorization: getHeader(config.headers, "Authorization") ?? "",
-          "x-request-id": String(config.headers?.["x-request-id"] ?? ""),
+          "x-request-id": String(
+            getHeader(config.headers, "x-request-id") ??
+              (config.headers as any)?.["x-request-id"] ??
+              "",
+          ),
         };
         return { status: 200, data: { ok: true }, config };
       });
@@ -495,12 +510,14 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
       });
       const http2 = createHttpClient({
         axiosConfig: { baseURL: "/api2" },
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
       });
 
       let releaseRefresh!: () => void;
@@ -513,13 +530,13 @@ describe("adversarial / auth-refresh", () => {
       });
 
       queueMatchedHandler(
-        (config) => config.url === "/left" && !(config as any)._retry,
+        (config) => config.url === "/left" && !(config as any).__authRetried,
         async () => {
           throw { status: 401, data: { message: "unauthorized" } };
         },
       );
       queueMatchedHandler(
-        (config) => config.url === "/right" && !(config as any)._retry,
+        (config) => config.url === "/right" && !(config as any).__authRetried,
         async () => {
           throw { status: 401, data: { message: "unauthorized" } };
         },
@@ -536,8 +553,11 @@ describe("adversarial / auth-refresh", () => {
           };
         },
       );
+      const isAuthReplay = (config: any) =>
+        !!(config.__authRetried || config.__authStoreRetried);
+
       queueMatchedHandler(
-        (config) => config.url === "/left" && !!(config as any)._retry,
+        (config) => config.url === "/left" && isAuthReplay(config),
         async (config) => ({
           status: 200,
           data: {
@@ -548,7 +568,7 @@ describe("adversarial / auth-refresh", () => {
         }),
       );
       queueMatchedHandler(
-        (config) => config.url === "/right" && !!(config as any)._retry,
+        (config) => config.url === "/right" && isAuthReplay(config),
         async (config) => ({
           status: 200,
           data: {
@@ -599,6 +619,7 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: async () => "old",
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
         onAuthFailure: onAuthFailure1,
       });
       const http2 = createHttpClient({
@@ -606,6 +627,7 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: async () => "old",
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
         onAuthFailure: onAuthFailure2,
       });
 
@@ -753,14 +775,14 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken,
         refreshManager: shared,
-        refreshCooldownMs: 15_000,
+        refreshScopeKey: "test-auth-scope",
       });
       const http2 = createHttpClient({
         axiosConfig: { baseURL: "/api2" },
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken,
         refreshManager: shared,
-        refreshCooldownMs: 15_000,
+        refreshScopeKey: "test-auth-scope",
       });
 
       queueAxiosError({ status: 401 });
@@ -800,6 +822,7 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: async () => "old",
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
         onAuthFailure: onAuthFailure1,
         onError: onError1,
       });
@@ -808,6 +831,7 @@ describe("adversarial / auth-refresh", () => {
         getAccessToken: async () => "old",
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
         onAuthFailure: onAuthFailure2,
         onError: onError2,
       });
@@ -882,27 +906,22 @@ describe("adversarial / auth-refresh", () => {
 
 
   describe("更多 auth 交叉探针", () => {
-    it("两个 client 共享 manager 但 refreshCooldownMs 不一致时，冷却仍由 manager 决定", async () => {
+    it("运行时同时传入 refreshManager 与 refreshCooldownMs 时以 manager 为准且不抛错", async () => {
       vi.useFakeTimers();
       const tokenStore = createTokenStore("old-access", "old-refresh");
       const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
-      // manager 冷却 15s；client 配置给不同值，观察以 manager 为准还是 options 为准
+      // manager 冷却 15s；即使断言同时传 refreshCooldownMs: 1000，也不应抛错，冷却仍由 manager 决定
       const shared = new TokenRefreshManager(15_000);
 
-      const http1 = createHttpClient({
-        axiosConfig: { baseURL: "/api1" },
+      const http = createHttpClient({
+        axiosConfig: { baseURL: "/api" },
         getAccessToken: tokenStore.getAccessToken,
         refreshAccessToken,
         refreshManager: shared,
+        refreshScopeKey: "test-auth-scope",
+        // 类型上互斥，运行时通过断言模拟误传
         refreshCooldownMs: 1_000,
-      });
-      const http2 = createHttpClient({
-        axiosConfig: { baseURL: "/api2" },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
-        refreshManager: shared,
-        refreshCooldownMs: 60_000,
-      });
+      } as unknown as Parameters<typeof createHttpClient>[0]);
 
       queueAxiosError({ status: 401 });
       queueResponse({
@@ -910,9 +929,8 @@ describe("adversarial / auth-refresh", () => {
         data: { accessToken: "new-access", refreshToken: "new-refresh" },
       });
       queueCustomHandler(async () => ({ status: 200, data: { ok: 1 } }));
-      await http1.get("/first");
+      await http.get("/first");
 
-      // 若以 client1 的 1s 为准，2s 后应再次 refresh；若以 manager 15s 为准，则跳过
       await vi.advanceTimersByTimeAsync(2_000);
       queueAxiosError({ status: 401 });
       queueCustomHandler(async (config) => ({
@@ -920,11 +938,8 @@ describe("adversarial / auth-refresh", () => {
         data: { auth: getHeader(config.headers, "Authorization") },
         config,
       }));
-      // 也可能再次 refresh 需要额外队列；先不预置 refresh 响应
-      const second = await http2.get("/second");
+      const second = await http.get("/second");
       expect(second.data).toEqual({ auth: "Bearer new-access" });
-      // 文档未写清 refreshCooldownMs 与外部 manager 的优先级；记录实际次数
-      // 期望合理语义：外部 manager 自带 cooldown 生效，2s 内不二次 refresh
       expect(refreshAccessToken).toHaveBeenCalledTimes(1);
     });
 

@@ -1,40 +1,54 @@
 import type { AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
-import { DEFAULT_MESSAGES, DEFAULT_REFRESH_BUFFER_MS } from './constants';
+import {
+  DEFAULT_MESSAGES,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  SESSION_RECOVERY_RESULT,
+} from './constants';
 import { createDedupeAdapter } from './create-dedupe-adapter';
+import { createSessionRecovery } from './create-session-recovery';
 import { DedupeManager } from './dedupe-manager';
-import { REFRESH_SKIPPED, TokenRefreshManager } from './token-refresh-manager';
-import type { ErrorContext, RequestRetryState } from './types/common';
-import type { HttpClientOptions, ResolvedHttpClientOptions } from './types/http-client-options';
+import { resolveHttpClientOptions } from './resolve-http-client-options';
+import { TokenRefreshManager } from './token-refresh-manager';
+import type { ErrorContext, InternalAxiosRequestState } from './types/common';
+import type { HttpClientOptions } from './types/http-client-options';
 import type { AccessTokenResult } from './types/token';
 import { cloneDeep } from './utils/common';
-import { cloneError, invokeOnError, normalizeError } from './utils/error';
-import { defaultIsRefreshFailure, resolveRetryPolicy, shouldSkipRefresh } from './utils/refresh';
-import { formatAccessToken, isTokenExpiringSoon, normalizeTokenResult } from './utils/token';
+import { invokeOnError, normalizeError } from './utils/error';
+import {
+  resolveRetryPolicy,
+  shouldBypassSessionRecovery,
+  shouldSkipRefresh,
+} from './utils/refresh';
+import {
+  extractBareAccessToken,
+  formatAccessToken,
+  isTokenExpiringSoon,
+  normalizeTokenResult,
+  resolveAuthFingerprint,
+  resolveExplicitAuthIntent,
+  sanitizeProviderHeaders,
+} from './utils/token';
 
 export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult>(
   options: HttpClientOptions<T>
 ): AxiosInstance => {
-  const resolvedOptions: ResolvedHttpClientOptions<T> = {
-    accessTokenHeaderName: 'Authorization',
-    accessTokenPrefix: 'Bearer',
-    refreshFailureCodes: [],
-    unauthorizedStatusCode: 401,
-    errorMessages: {},
-    isRefreshFailure: (error: unknown) =>
-      defaultIsRefreshFailure(error, {
-        unauthorizedStatusCode: resolvedOptions.unauthorizedStatusCode,
-        refreshFailureCodes: resolvedOptions.refreshFailureCodes,
-      }),
-    skipRefreshUrls: [],
-    refreshBufferMs: DEFAULT_REFRESH_BUFFER_MS,
-    shouldRefreshByResponse: () => false,
-    ...options,
-  };
+  const resolvedOptions = resolveHttpClientOptions(options);
+
+  // 外部 manager 必须显式绑定唯一鉴权域，运行时也校验 JS / 类型断言绕过。
+  if (options.refreshManager) {
+    if (
+      typeof options.refreshScopeKey !== 'string' &&
+      typeof options.refreshScopeKey !== 'symbol'
+    ) {
+      throw new Error('refreshScopeKey is required when refreshManager is provided');
+    }
+    options.refreshManager.bindScope(options.refreshScopeKey);
+  }
 
   const refreshManager =
     options.refreshManager ?? new TokenRefreshManager(options.refreshCooldownMs);
-  const refreshEnabled = options.refreshAccessToken !== undefined;
+  const refreshOwner = Symbol('http-client-refresh-owner');
   const resolvedRetryPolicy = resolveRetryPolicy(options.retryPolicy);
 
   // 请求合并（in-flight coalesce）
@@ -45,14 +59,14 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   const dedupeManager = new DedupeManager(clientDedupePolicy?.generateKey);
 
   const instance = axios.create({
-    timeout: 15 * 1000,
+    timeout: DEFAULT_REQUEST_TIMEOUT_MS,
     ...resolvedOptions.axiosConfig,
   });
 
   // dedupe 放在 adapter 层：覆盖 http() / http.get / http.request 等所有入口。
   // 内部 refresh / retry 仍走 instance.request；失败后 pending 会清理，不会自死锁。
   const originalRequest = instance.request.bind(instance);
-  const replayRequest = (config: InternalAxiosRequestConfig & RequestRetryState) =>
+  const replayRequest = (config: InternalAxiosRequestConfig & InternalAxiosRequestState) =>
     originalRequest(config);
 
   instance.defaults.adapter = createDedupeAdapter({
@@ -62,7 +76,16 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   });
 
   const handleAuthFailure = async (error?: unknown) => {
-    await resolvedOptions.onAuthFailure?.(error);
+    try {
+      await resolvedOptions.onAuthFailure?.(error);
+    } catch (callbackError) {
+      // 保留原始鉴权错误，避免 logout 副作用错误完全覆盖诊断信息
+      const sideEffectError = normalizeError(callbackError);
+      if (error !== undefined && (sideEffectError as Error & { cause?: unknown }).cause == null) {
+        (sideEffectError as Error & { cause?: unknown }).cause = error;
+      }
+      throw sideEffectError;
+    }
   };
 
   const rejectWithError = async (error: unknown, type: ErrorContext['type']) => {
@@ -71,56 +94,73 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     return Promise.reject(finalError);
   };
 
-  const refreshAccessToken = async (): Promise<AccessTokenResult | typeof REFRESH_SKIPPED> => {
-    const requestRefreshAccessToken = resolvedOptions.refreshAccessToken;
-
-    if (!refreshEnabled || !requestRefreshAccessToken) {
-      throw new Error(DEFAULT_MESSAGES.refreshDisabled);
-    }
-
-    const rejectRefreshAuthFailure = async (): Promise<never> => {
-      const authError = new Error(
-        resolvedOptions.errorMessages?.refreshTokenExpired ?? DEFAULT_MESSAGES.refreshTokenExpired
-      );
-      await handleAuthFailure(authError);
-      throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
-    };
-
-    // TokenRefreshManager 共享 Promise：成功结果可共享，失败需为每个 waiter 分叉错误实例
-    try {
-      return await refreshManager.runRefresh(async () => {
-        let result: AccessTokenResult;
-
-        try {
-          result = await requestRefreshAccessToken();
-        } catch (error) {
-          const normalizedError = normalizeError(error);
-          const isAuthFailure = resolvedOptions.isRefreshFailure(error);
-
-          if (isAuthFailure) {
-            await rejectRefreshAuthFailure();
-          }
-
-          // 非鉴权失败（如网络错误 / 编程错误），不调用 handleAuthFailure
-          throw await invokeOnError(normalizedError, { type: 'refresh' }, resolvedOptions.onError);
-        }
-
-        const { token } = normalizeTokenResult(result);
-
-        // 空 token 视为刷新鉴权失败：不写冷却，不重试业务请求
-        if (!token) {
-          await rejectRefreshAuthFailure();
-        }
-
-        return result;
-      });
-    } catch (error) {
-      throw cloneError(error);
-    }
+  const rejectRefreshAuthFailure = async (): Promise<never> => {
+    const authError = new Error(
+      resolvedOptions.errorMessages?.refreshTokenExpired ?? DEFAULT_MESSAGES.refreshTokenExpired
+    );
+    await handleAuthFailure(authError);
+    throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
   };
 
-  const retryAfterRefresh = async (config: InternalAxiosRequestConfig & RequestRetryState) => {
-    if (config._retry) {
+  const sessionRecovery = createSessionRecovery({
+    getAccessToken: resolvedOptions.getAccessToken,
+    refreshAccessToken: resolvedOptions.refreshAccessToken,
+    refreshManager,
+    refreshOwner,
+    isRefreshFailure: resolvedOptions.isRefreshFailure,
+    rejectRefreshAuthFailure,
+    rejectRefreshError: async (error) => {
+      throw await invokeOnError(error, { type: 'refresh' }, resolvedOptions.onError);
+    },
+  });
+
+  const rejectUnauthorizedAfterLatestToken = async (
+    config: InternalAxiosRequestConfig & InternalAxiosRequestState,
+    originalError?: unknown
+  ) => {
+    // 已用最新 token 仍未通过：视为该请求/服务拒绝，不 refresh、不登出
+    if (originalError !== undefined) {
+      return rejectWithError(normalizeError(originalError), 'request');
+    }
+
+    const unauthorizedError = new AxiosError(
+      `Request failed with status code ${resolvedOptions.unauthorizedStatusCode}`,
+      AxiosError.ERR_BAD_RESPONSE,
+      config,
+      { mock: false },
+      {
+        data: null,
+        status: resolvedOptions.unauthorizedStatusCode,
+        statusText: 'Unauthorized',
+        headers: {},
+        config,
+        request: { mock: false },
+      }
+    );
+
+    return rejectWithError(unauthorizedError, 'request');
+  };
+
+  const retryAfterRefresh = async (
+    config: InternalAxiosRequestConfig & InternalAxiosRequestState,
+    originalError?: unknown
+  ) => {
+    // 显式鉴权意图（空串匿名 / 非空第三方 token）：不 refresh、不改写主会话
+    if (config.__explicitAuthorization) {
+      return rejectUnauthorizedAfterLatestToken(config, originalError);
+    }
+
+    const recovery = await sessionRecovery.recoverUnauthorized({
+      usedToken: config.__accessTokenUsed ?? '',
+      retriedWithStoreToken: config.__authStoreRetried === true,
+      retriedAfterRefresh: config.__authRetried === true,
+    });
+
+    if (recovery.type === SESSION_RECOVERY_RESULT.reject) {
+      return rejectUnauthorizedAfterLatestToken(config, originalError);
+    }
+
+    if (recovery.type === SESSION_RECOVERY_RESULT.loginExpired) {
       const authError = new Error(
         resolvedOptions.errorMessages?.loginExpired ?? DEFAULT_MESSAGES.loginExpired
       );
@@ -128,23 +168,9 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
     }
 
-    config._retry = true;
-
-    const refreshResult = await refreshAccessToken();
-
-    // 冷却期内跳过刷新时重新获取 token，否则使用刷新结果
-    const tokenSource =
-      refreshResult === REFRESH_SKIPPED ? await resolvedOptions.getAccessToken() : refreshResult;
-    const { token } = normalizeTokenResult(tokenSource);
-
-    // 冷却跳过或刷新结果为空 token 时，不再重试原请求
-    if (!token) {
-      const authError = new Error(
-        resolvedOptions.errorMessages?.loginExpired ?? DEFAULT_MESSAGES.loginExpired
-      );
-      await handleAuthFailure(authError);
-      throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
-    }
+    const { token } = recovery;
+    config.__authStoreRetried = recovery.retriedWithStoreToken || undefined;
+    config.__authRetried = recovery.retriedAfterRefresh || undefined;
 
     const headers = AxiosHeaders.from(config.headers ?? {});
     headers.set(
@@ -152,6 +178,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       formatAccessToken(resolvedOptions.accessTokenPrefix, token)
     );
     config.headers = headers;
+    config.__accessTokenUsed = token;
     // 工厂写入的新 token，通用重试时可安全清除后重读 store
     config.__tokenInjected = true;
     // 重试需要重新跑 headersProvider / 请求准备逻辑
@@ -160,42 +187,68 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     return replayRequest(config);
   };
 
-  const prepareRequestHeaders = async (config: InternalAxiosRequestConfig & RequestRetryState) => {
+  const prepareRequestHeaders = async (
+    config: InternalAxiosRequestConfig & InternalAxiosRequestState
+  ) => {
     if (config.__headersPrepared) {
       return config;
     }
 
+    // 同步嵌套保护：refresh 回调同步段内 depth>0 → inside，401 短路。
+    if (sessionRecovery.isInsideRefreshCallback()) {
+      config.__insideRefreshAccessToken = true;
+    }
+
     const headersProvider = resolvedOptions.headersProvider;
     const runtimeHeaders = headersProvider ? await headersProvider() : undefined;
-    // 仅快照 headersProvider 返回值供 dedupe key 使用；调用方 headers / token 注入不参与
-    config.__dedupeProviderHeaders = runtimeHeaders
-      ? { ...runtimeHeaders }
+    const accessTokenHeaderName = resolvedOptions.accessTokenHeaderName;
+    const accessTokenPrefix = resolvedOptions.accessTokenPrefix;
+
+    // headersProvider 不得提供鉴权 header：大小写不敏感剔除后，再快照供 dedupe key 使用
+    const sanitizedProviderHeaders = sanitizeProviderHeaders(
+      runtimeHeaders,
+      accessTokenHeaderName
+    );
+    config.__dedupeProviderHeaders = sanitizedProviderHeaders
+      ? { ...sanitizedProviderHeaders }
       : headersProvider
         ? {}
         : null;
 
-    // 先合并调用方 / headersProvider 的 headers，再做大小写无关的 token 判定
+    // 先以调用方 headers 判定显式鉴权意图，再合并 headersProvider（不含鉴权 header）
     const headers = AxiosHeaders.from(config.headers ?? {});
-    // refresh 重试时已写入新 token：保留它，避免 headersProvider 用旧 Authorization 覆盖
-    const refreshedAuth = config._retry
-      ? headers.get(resolvedOptions.accessTokenHeaderName)
-      : undefined;
+    // 鉴权恢复（store 直重试 / refresh 重试）已写入新 token：保留它
+    const refreshedAuth =
+      config.__authRetried || config.__authStoreRetried
+        ? headers.get(accessTokenHeaderName)
+        : undefined;
 
-    if (runtimeHeaders) {
-      headers.set(runtimeHeaders);
+    // 仅在“尚未进入鉴权恢复写回”时，用请求级 header 判定显式意图
+    const requestAuthorization =
+      refreshedAuth == null ? headers.get(accessTokenHeaderName) : undefined;
+    const explicitIntent =
+      refreshedAuth == null
+        ? resolveExplicitAuthIntent(requestAuthorization, accessTokenPrefix)
+        : { isExplicit: false, isEmpty: false, bareToken: '' };
+
+    if (sanitizedProviderHeaders) {
+      headers.set(sanitizedProviderHeaders);
     }
 
     if (refreshedAuth != null) {
-      headers.set(resolvedOptions.accessTokenHeaderName, refreshedAuth);
+      headers.set(accessTokenHeaderName, refreshedAuth);
     }
 
     config.headers = headers;
 
-    const currentAuthorization = headers.get(resolvedOptions.accessTokenHeaderName);
+    // 每次准备都以最终 header 重算状态
+    delete config.__accessTokenUsed;
+    delete config.__explicitAuthorization;
+    delete config.__dedupeAuthFingerprint;
 
     // 仅在调用方未显式提供 header（undefined/null）时注入 token
     // 空字符串也视为显式控制，不覆盖
-    const needToken = currentAuthorization == null;
+    const needToken = !explicitIntent.isExplicit && headers.get(accessTokenHeaderName) == null;
 
     if (needToken) {
       const tokenResult = await resolvedOptions.getAccessToken();
@@ -204,7 +257,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       if (token) {
         // 主动刷新：token 即将过期时异步触发刷新，不阻塞当前请求
         if (
-          refreshEnabled &&
+          sessionRecovery.isRefreshEnabled() &&
           expiresAt &&
           !shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config)
         ) {
@@ -213,24 +266,45 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
           if (bufferMs > 0 && isTokenExpiringSoon(expiresAt, bufferMs)) {
             // fire-and-forget：refreshAccessToken 内部已调用 onError/onAuthFailure
             // 这里仅吞掉 rejection，避免 unhandledrejection，且不阻塞当前请求
-            void refreshAccessToken().catch(() => {});
+            void sessionRecovery.refresh().catch(() => {});
           }
         }
 
         headers.set(
-          resolvedOptions.accessTokenHeaderName,
-          formatAccessToken(resolvedOptions.accessTokenPrefix, token)
+          accessTokenHeaderName,
+          formatAccessToken(accessTokenPrefix, token)
         );
+        config.__accessTokenUsed = token;
         config.__tokenInjected = true;
       }
+    } else if (explicitIntent.isExplicit) {
+      // 请求级显式鉴权：空串=匿名，非空=第三方/临时身份；均不走主会话恢复
+      config.__explicitAuthorization = true;
+      config.__accessTokenUsed = explicitIntent.bareToken;
+      // 确保显式值不被前面逻辑改写
+      headers.set(accessTokenHeaderName, requestAuthorization as string);
+    } else {
+      // 恢复写回路径：记录当前实际 token 指纹
+      const currentAuthorization = headers.get(accessTokenHeaderName);
+      if (currentAuthorization != null) {
+        config.__accessTokenUsed = extractBareAccessToken(
+          currentAuthorization,
+          accessTokenPrefix
+        );
+      }
     }
+
+    config.__dedupeAuthFingerprint = resolveAuthFingerprint(
+      headers.get(accessTokenHeaderName),
+      accessTokenPrefix
+    );
 
     config.__headersPrepared = true;
     return config;
   };
 
   instance.interceptors.request.use(
-    async (config: InternalAxiosRequestConfig & RequestRetryState) => {
+    async (config: InternalAxiosRequestConfig & InternalAxiosRequestState) => {
       return prepareRequestHeaders(config);
     },
     (error) => Promise.reject(error)
@@ -238,12 +312,19 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
   instance.interceptors.response.use(
     async (response) => {
-      const config = response.config as InternalAxiosRequestConfig & RequestRetryState;
+      const config = response.config as InternalAxiosRequestConfig & InternalAxiosRequestState;
 
+      // 与 401 分支对称：
+      // - refresh 回调内同步发起的请求不再重入 refresh
+      // - 显式鉴权 / skipRefreshUrls 不走主会话业务刷新
       if (
         resolvedOptions.shouldRefreshByResponse(response) &&
-        refreshEnabled &&
-        !shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config)
+        sessionRecovery.isRefreshEnabled() &&
+        !config.__insideRefreshAccessToken &&
+        !shouldBypassSessionRecovery({
+          skipRefresh: shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config),
+          explicitAuthorization: config.__explicitAuthorization,
+        })
       ) {
         return retryAfterRefresh(config);
       }
@@ -281,7 +362,9 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       return response;
     },
     async (error: AxiosError) => {
-      const config = error.config as (InternalAxiosRequestConfig & RequestRetryState) | undefined;
+      const config = error.config as
+        | (InternalAxiosRequestConfig & InternalAxiosRequestState)
+        | undefined;
 
       const normalizedError = normalizeError(error);
 
@@ -293,13 +376,28 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
       // 鉴权失败优先于通用重试，避免 401 被 shouldRetry 空耗重试次数
       if (status === resolvedOptions.unauthorizedStatusCode) {
-        if (!refreshEnabled || shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config)) {
+        if (config.__insideRefreshAccessToken) {
+          return rejectWithError(normalizedError, 'request');
+        }
+
+        // 会话无关接口 / 显式身份：只失败请求，不 refresh、不 onAuthFailure
+        if (
+          shouldBypassSessionRecovery({
+            skipRefresh: shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config),
+            explicitAuthorization: config.__explicitAuthorization,
+          })
+        ) {
+          return rejectWithError(normalizedError, 'request');
+        }
+
+        // 主会话路径：无 refresh 时 401 直接登出
+        if (!sessionRecovery.isRefreshEnabled()) {
           await handleAuthFailure(normalizedError);
           return rejectWithError(normalizedError, 'request');
         }
 
         try {
-          return await retryAfterRefresh(config);
+          return await retryAfterRefresh(config, error);
         } catch (refreshError) {
           return Promise.reject(refreshError);
         }
@@ -328,6 +426,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
               headers.delete(resolvedOptions.accessTokenHeaderName);
               config.headers = headers;
               delete config.__tokenInjected;
+              delete config.__accessTokenUsed;
             }
             config.__headersPrepared = false;
 

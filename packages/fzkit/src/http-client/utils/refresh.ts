@@ -5,8 +5,12 @@
  */
 import type { InternalAxiosRequestConfig } from "axios";
 import axios, { AxiosError } from "axios";
-import { DEFAULT_RETRY_DELAY_CAP } from "../constants";
-import type { RequestRetryState } from "../types/common";
+import {
+  DEFAULT_MAX_RETRIES_CAP,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_RETRY_DELAY_CAP,
+} from "../constants";
+import type { InternalAxiosRequestState } from "../types/common";
 import type { RetryPolicy } from "../types/http-client-options";
 
 /**
@@ -39,7 +43,10 @@ export const defaultShouldRetry = (error: unknown): boolean => {
  * 指数退避：1000 * 2^retryCount，上限 30 秒。
  */
 export const defaultRetryDelay = (retryCount: number): number => {
-  return Math.min(1000 * Math.pow(2, retryCount), DEFAULT_RETRY_DELAY_CAP);
+  return Math.min(
+    DEFAULT_RETRY_BASE_DELAY_MS * Math.pow(2, retryCount),
+    DEFAULT_RETRY_DELAY_CAP,
+  );
 };
 
 /**
@@ -52,8 +59,13 @@ export const resolveRetryPolicy = (
     return null;
   }
 
-  const maxRetries = retryPolicy.maxRetries ?? 0;
+  const rawMaxRetries = retryPolicy.maxRetries ?? 0;
+  if (typeof rawMaxRetries !== "number" || !Number.isFinite(rawMaxRetries)) {
+    return null;
+  }
 
+  // 先取整再判断是否启用；超过硬上限则 clamp，避免请求风暴。
+  const maxRetries = Math.min(Math.floor(rawMaxRetries), DEFAULT_MAX_RETRIES_CAP);
   if (maxRetries <= 0) {
     return null;
   }
@@ -76,7 +88,7 @@ export const resolveRetryPolicy = (
  */
 export const shouldSkipRefresh = (
   skipRefreshUrls: string[],
-  config?: InternalAxiosRequestConfig & RequestRetryState,
+  config?: InternalAxiosRequestConfig & InternalAxiosRequestState,
 ) => {
   const requestUrl = config?.url;
 
@@ -139,4 +151,15 @@ export const defaultIsRefreshFailure = (
     status === options.unauthorizedStatusCode ||
     (data?.code !== undefined && options.refreshFailureCodes.includes(data.code))
   );
+};
+
+
+/**
+ * 401 时是否绕过主会话恢复（不 refresh、不 onAuthFailure）。
+ */
+export const shouldBypassSessionRecovery = (input: {
+  skipRefresh: boolean;
+  explicitAuthorization?: boolean;
+}): boolean => {
+  return input.skipRefresh || input.explicitAuthorization === true;
 };

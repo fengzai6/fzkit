@@ -1,6 +1,6 @@
 {
   "name": "fzkit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Axios HTTP client factory with token injection, refresh, retry and in-flight dedupe",
   "type": "module",
   "license": "MIT",

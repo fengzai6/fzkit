@@ -10,8 +10,8 @@ import {
  * 外部 QA / 对抗视角：只依据 README 公开语义验证 in-flight GET dedupe 的 key / params 边界。
  *
  * 文档锚点：
- * - 默认 key：method + baseURL + url + stableParams + headersProvider 快照
- * - 只纳入 headersProvider()，不纳入调用方 config.headers / 工厂 token
+ * - 默认 key：method + baseURL + url + stableParams + headersProvider 快照 + 鉴权指纹
+ * - headersProvider 快照不纳入调用方 config.headers；鉴权指纹隔离不同身份
  * - params 稳定支持 plain object / array / URLSearchParams / Date / Map / Set
  * - 循环引用会抛出可控错误
  * - 网络侧 config 以 leader 为准（first-wins）
@@ -19,7 +19,12 @@ import {
  */
 describe("createHttpClient / dedupe adversarial key", () => {
   const createDedupeHttp = (
-    options?: Partial<Parameters<typeof createHttpClient>[0]>,
+    options?: Partial<
+      Omit<
+        Parameters<typeof createHttpClient>[0],
+        "refreshCooldownMs" | "refreshManager" | "refreshScopeKey"
+      >
+    >,
   ) =>
     createHttpClient({
       getAccessToken: async () => "",
