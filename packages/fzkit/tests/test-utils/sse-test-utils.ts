@@ -17,7 +17,7 @@ export const createSseResponse = (chunks: string[], init: ResponseInit = {}): Re
 };
 
 export const createFetchSequence = (results: Array<Response | Error>) => {
-  return vi.fn(async () => {
+  return vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
     const result = results.shift();
     if (!result) {
       throw new Error("Unexpected fetch call");
