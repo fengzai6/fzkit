@@ -36,6 +36,7 @@
 ### Task 1: 抽取 transport-neutral 会话判定并显式化恢复失败
 
 **Files:**
+
 - Modify: `packages/fzkit/src/http-client/constants.ts`
 - Modify: `packages/fzkit/src/http-client/utils/refresh.ts`
 - Modify: `packages/fzkit/src/http-client/create-session-recovery.ts`
@@ -45,6 +46,7 @@
 - Modify: `packages/fzkit/tests/integration/auth-refresh.test.ts`
 
 **Interfaces:**
+
 - Produces `shouldSkipRefreshUrl(skipRefreshUrls: string[], requestUrl?: string): boolean`。
 - Produces `SessionRecoveryResult`：`retry`、`reject`、`login-expired`、`auth-failure`、`transient-failure` 五种判别结果。
 - `recoverUnauthorized(state)` 不再要求 Fetch 调用方通过捕获 Error 猜测 refresh 失败类别。
@@ -73,8 +75,10 @@ export const shouldSkipRefreshUrl = (skipRefreshUrls: string[], requestUrl?: str
   return skipRefreshUrls.some((skipUrl) => matchesSkipPath(requestPath, skipUrl));
 };
 
-export const shouldSkipRefresh = (skipRefreshUrls: string[], config?: InternalAxiosRequestConfig & InternalAxiosRequestState) =>
-  shouldSkipRefreshUrl(skipRefreshUrls, config?.url);
+export const shouldSkipRefresh = (
+  skipRefreshUrls: string[],
+  config?: InternalAxiosRequestConfig & InternalAxiosRequestState
+) => shouldSkipRefreshUrl(skipRefreshUrls, config?.url);
 ```
 
 - [ ] **Step 4: 为 auth/transient refresh failure 写失败测试**
@@ -101,6 +105,7 @@ git commit -m "refactor: expose transport-neutral session recovery results"
 ### Task 2: 建立 SSE 类型、纯工具与测试基座
 
 **Files:**
+
 - Create: `packages/fzkit/src/http-client/sse/types.ts`
 - Create: `packages/fzkit/src/http-client/sse/utils.ts`
 - Create: `packages/fzkit/tests/test-utils/sse-test-utils.ts`
@@ -109,6 +114,7 @@ git commit -m "refactor: expose transport-neutral session recovery results"
 - Modify: `yarn.lock`
 
 **Interfaces:**
+
 - Produces `SseOptions`、`SseEvent`、`SseSubscription`、`SseError`、`SseCloseReason` 和 `SseFetch`。
 - Produces纯工具：`resolveSseUrl`、`createSseHeaders`、`isReplayableBody`、`getReconnectDelay`、`createSseError`。
 - `SseOptions` 仅列出批准的 Fetch 字段，不 `extends RequestInit`。
@@ -160,11 +166,13 @@ git commit -m "feat: add SSE transport primitives"
 ### Task 3: 实现单订阅 SSE 生命周期
 
 **Files:**
+
 - Create: `packages/fzkit/src/http-client/sse/create-sse-client.ts`
 - Modify: `packages/fzkit/tests/test-utils/sse-test-utils.ts`
 - Create: `packages/fzkit/tests/integration/sse.test.ts`
 
 **Interfaces:**
+
 - Consumes已解析 options、`SessionRecovery`、`handleAuthFailure`、当前 Axios defaults 与 Task 2 工具。
 - Produces `createSseClient(dependencies): (url: string, options?: SseOptions) => SseSubscription`。
 - 订阅内部维护 `lastEventId`、连续传输失败计数、认证恢复标记、active AbortController 与单次 close guard。
@@ -220,6 +228,7 @@ git commit -m "feat: add SSE fetch subscription lifecycle"
 ### Task 4: 接入 HttpClient 会话、公开 API 与回归验证
 
 **Files:**
+
 - Modify: `packages/fzkit/src/http-client/create-http-client.ts`
 - Modify: `packages/fzkit/src/http-client/index.ts`
 - Modify: `packages/fzkit/src/http-client/types/http-client-options.ts`
@@ -229,6 +238,7 @@ git commit -m "feat: add SSE fetch subscription lifecycle"
 - Modify: `packages/fzkit/README.md`
 
 **Interfaces:**
+
 - Produces `HttpClientInstance extends AxiosInstance`，带 `sse()`。
 - `createHttpClient()` 在保持 Axios 调用签名、`defaults` 与 `interceptors` 的同时返回该扩展实例。
 - SSE 可使用 factory 闭包内已解析 options、refresh manager、recovery、`handleAuthFailure`。

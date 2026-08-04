@@ -6,19 +6,14 @@ export interface SseEvent {
   data: string;
 }
 
-export type SseCloseReason =
-  | "manual"
-  | "signal"
-  | "error"
-  | "reconnect-disabled"
-  | "max-retries";
+export type SseCloseReason = 'manual' | 'signal' | 'error' | 'reconnect-disabled' | 'max-retries';
 
 export class SseError extends Error {
   readonly status?: number;
 
   constructor(message: string, options: { cause?: unknown; status?: number } = {}) {
     super(message, { cause: options.cause });
-    this.name = "SseError";
+    this.name = 'SseError';
     this.status = options.status;
   }
 }
@@ -28,7 +23,7 @@ export interface SseSubscription {
 }
 
 export interface SseOptions {
-  method?: "GET" | "POST";
+  method?: 'GET' | 'POST';
   body?: BodyInit | null;
   headers?: HeadersInit;
   credentials?: RequestCredentials;

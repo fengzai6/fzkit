@@ -3,15 +3,15 @@
  *
  * @internal
  */
-import type { InternalAxiosRequestConfig } from "axios";
-import axios, { AxiosError } from "axios";
+import type { InternalAxiosRequestConfig } from 'axios';
+import axios, { AxiosError } from 'axios';
 import {
   DEFAULT_MAX_RETRIES_CAP,
   DEFAULT_RETRY_BASE_DELAY_MS,
   DEFAULT_RETRY_DELAY_CAP,
-} from "../constants";
-import type { InternalAxiosRequestState } from "../types/common";
-import type { RetryPolicy } from "../types/http-client-options";
+} from '../constants';
+import type { InternalAxiosRequestState } from '../types/common';
+import type { RetryPolicy } from '../types/http-client-options';
 
 /**
  * 默认的重试判断逻辑。
@@ -43,24 +43,19 @@ export const defaultShouldRetry = (error: unknown): boolean => {
  * 指数退避：1000 * 2^retryCount，上限 30 秒。
  */
 export const defaultRetryDelay = (retryCount: number): number => {
-  return Math.min(
-    DEFAULT_RETRY_BASE_DELAY_MS * Math.pow(2, retryCount),
-    DEFAULT_RETRY_DELAY_CAP,
-  );
+  return Math.min(DEFAULT_RETRY_BASE_DELAY_MS * Math.pow(2, retryCount), DEFAULT_RETRY_DELAY_CAP);
 };
 
 /**
  * 解析重试策略，补齐默认值。
  */
-export const resolveRetryPolicy = (
-  retryPolicy?: RetryPolicy,
-): Required<RetryPolicy> | null => {
+export const resolveRetryPolicy = (retryPolicy?: RetryPolicy): Required<RetryPolicy> | null => {
   if (!retryPolicy) {
     return null;
   }
 
   const rawMaxRetries = retryPolicy.maxRetries ?? 0;
-  if (typeof rawMaxRetries !== "number" || !Number.isFinite(rawMaxRetries)) {
+  if (typeof rawMaxRetries !== 'number' || !Number.isFinite(rawMaxRetries)) {
     return null;
   }
 
@@ -86,34 +81,29 @@ export const resolveRetryPolicy = (
  * - 例如 `/auth` 匹配 `/auth`、`/auth/login`
  * - 不匹配 `/user/auth-history`、`/authorization`、`/api/auth/login`
  */
-export const shouldSkipRefreshUrl = (
-  skipRefreshUrls: string[],
-  requestUrl?: string,
-): boolean => {
+export const shouldSkipRefreshUrl = (skipRefreshUrls: string[], requestUrl?: string): boolean => {
   if (!requestUrl) {
     return false;
   }
 
   const normalizedRequestPath = normalizeRequestPath(requestUrl);
 
-  return skipRefreshUrls.some((skipUrl) =>
-    matchesSkipPath(normalizedRequestPath, skipUrl),
-  );
+  return skipRefreshUrls.some((skipUrl) => matchesSkipPath(normalizedRequestPath, skipUrl));
 };
 
 export const shouldSkipRefresh = (
   skipRefreshUrls: string[],
-  config?: InternalAxiosRequestConfig & InternalAxiosRequestState,
+  config?: InternalAxiosRequestConfig & InternalAxiosRequestState
 ): boolean => shouldSkipRefreshUrl(skipRefreshUrls, config?.url);
 
 const normalizeRequestPath = (requestUrl: string): string => {
   // 兼容相对路径、绝对 URL、带 query/hash 的地址
   try {
-    const parsed = new URL(requestUrl, "http://localhost");
-    return parsed.pathname || "/";
+    const parsed = new URL(requestUrl, 'http://localhost');
+    return parsed.pathname || '/';
   } catch {
-    const withoutQuery = requestUrl.split("?")[0]?.split("#")[0] ?? requestUrl;
-    return withoutQuery.startsWith("/") ? withoutQuery : `/${withoutQuery}`;
+    const withoutQuery = requestUrl.split('?')[0]?.split('#')[0] ?? requestUrl;
+    return withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`;
   }
 };
 
@@ -122,9 +112,9 @@ const matchesSkipPath = (requestPath: string, skipUrl: string): boolean => {
     return false;
   }
 
-  const normalizedSkip = skipUrl.startsWith("/") ? skipUrl : `/${skipUrl}`;
-  const skipPath = normalizedSkip.replace(/\/+$/, "") || "/";
-  const path = requestPath.replace(/\/+$/, "") || "/";
+  const normalizedSkip = skipUrl.startsWith('/') ? skipUrl : `/${skipUrl}`;
+  const skipPath = normalizedSkip.replace(/\/+$/, '') || '/';
+  const path = requestPath.replace(/\/+$/, '') || '/';
 
   return path === skipPath || path.startsWith(`${skipPath}/`);
 };
@@ -134,7 +124,7 @@ const matchesSkipPath = (requestPath: string, skipUrl: string): boolean => {
  */
 export const defaultIsRefreshFailure = (
   error: unknown,
-  options: { unauthorizedStatusCode: number; refreshFailureCodes: number[] },
+  options: { unauthorizedStatusCode: number; refreshFailureCodes: number[] }
 ): boolean => {
   // 非 AxiosError（编程错误 / 业务自定义 Error）默认不视为鉴权失败。
   // 若业务需要“抛 Error 即登出”，请自定义 isRefreshFailure。
@@ -155,7 +145,6 @@ export const defaultIsRefreshFailure = (
     (data?.code !== undefined && options.refreshFailureCodes.includes(data.code))
   );
 };
-
 
 /**
  * 401 时是否绕过主会话恢复（不 refresh、不 onAuthFailure）。

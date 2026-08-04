@@ -1,4 +1,4 @@
-import { SseError } from "./types";
+import { SseError } from './types';
 
 export const resolveSseUrl = (url: string, baseURL?: string): string => {
   if (!baseURL) {
@@ -15,10 +15,10 @@ export const createSseHeaders = (input: {
   lastEventId?: string;
 }): Headers => {
   const headers = new Headers(input.defaultHeaders);
-  headers.set("Last-Event-ID", "");
-  headers.delete("Last-Event-ID");
+  headers.set('Last-Event-ID', '');
+  headers.delete('Last-Event-ID');
   new Headers(input.optionHeaders).forEach((value, name) => {
-    if (name.toLowerCase() !== "last-event-id") {
+    if (name.toLowerCase() !== 'last-event-id') {
       headers.set(name, value);
     }
   });
@@ -26,25 +26,25 @@ export const createSseHeaders = (input: {
   if (input.authorization) {
     headers.set(input.authorization.name, input.authorization.value);
   }
-  if (!headers.has("Accept")) {
-    headers.set("Accept", "text/event-stream");
+  if (!headers.has('Accept')) {
+    headers.set('Accept', 'text/event-stream');
   }
   if (input.lastEventId !== undefined) {
-    headers.set("Last-Event-ID", input.lastEventId);
+    headers.set('Last-Event-ID', input.lastEventId);
   }
   return headers;
 };
 
 export const isReplayableBody = (body: BodyInit | null | undefined): boolean => {
-  return !(typeof ReadableStream !== "undefined" && body instanceof ReadableStream);
+  return !(typeof ReadableStream !== 'undefined' && body instanceof ReadableStream);
 };
 
 export const assertReplayableBody = (
   body: BodyInit | null | undefined,
-  reconnect: boolean,
+  reconnect: boolean
 ): void => {
   if (reconnect && !isReplayableBody(body)) {
-    throw new SseError("SSE reconnect requires a replayable request body");
+    throw new SseError('SSE reconnect requires a replayable request body');
   }
 };
 
@@ -54,5 +54,5 @@ export const getReconnectDelay = (retryCount: number): number => {
 
 export const createSseError = (
   message: string,
-  options: { cause?: unknown; status?: number } = {},
+  options: { cause?: unknown; status?: number } = {}
 ): SseError => new SseError(message, options);

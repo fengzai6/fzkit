@@ -132,14 +132,13 @@ describe('defaultIsRefreshFailure', () => {
   });
 });
 
-
 describe('shouldBypassSessionRecovery', () => {
   it('skipRefreshUrls 命中时绕过会话恢复', () => {
     expect(
       shouldBypassSessionRecovery({
         skipRefresh: true,
         explicitAuthorization: false,
-      }),
+      })
     ).toBe(true);
   });
 
@@ -148,7 +147,7 @@ describe('shouldBypassSessionRecovery', () => {
       shouldBypassSessionRecovery({
         skipRefresh: false,
         explicitAuthorization: true,
-      }),
+      })
     ).toBe(true);
   });
 
@@ -157,7 +156,7 @@ describe('shouldBypassSessionRecovery', () => {
       shouldBypassSessionRecovery({
         skipRefresh: false,
         explicitAuthorization: false,
-      }),
+      })
     ).toBe(false);
   });
 });

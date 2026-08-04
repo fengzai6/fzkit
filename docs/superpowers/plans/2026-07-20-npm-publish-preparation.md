@@ -41,6 +41,7 @@
 ### Task 1: 重组发布 workspace 与公开入口
 
 **Files:**
+
 - Move: `packages/http-client/` -> `packages/fzkit/`
 - Move: `packages/fzkit/src/index.ts` -> `packages/fzkit/src/http-client/index.ts`
 - Move: `packages/fzkit/src/{constants.ts,create-dedupe-adapter.ts,create-http-client.ts,dedupe-manager.ts,token-refresh-manager.ts,types,utils}` -> `packages/fzkit/src/http-client/`
@@ -57,6 +58,7 @@
 - Modify: `packages/fzkit/tests/unit/token.test.ts`
 
 **Interfaces:**
+
 - Produces: `packages/fzkit/src/index.ts` 的 `createHttpClient` 根导出。
 - Produces: `packages/fzkit/src/http-client/index.ts` 的完整 HTTP Client 公开导出。
 - Preserves: `createHttpClient<T extends AccessTokenResult>(options: HttpClientOptions<T>): AxiosInstance`。
@@ -67,9 +69,9 @@
 在旧目录中创建 `packages/http-client/tests/public-entry.test.ts`，让测试先表达目标结构：
 
 ```ts
-import { describe, expect, it } from "vitest";
-import * as rootEntry from "../src";
-import * as httpClientEntry from "../src/http-client";
+import { describe, expect, it } from 'vitest';
+import * as rootEntry from '../src';
+import * as httpClientEntry from '../src/http-client';
 import type {
   AccessTokenDetail,
   AccessTokenResult,
@@ -80,7 +82,7 @@ import type {
   HttpClientOptions,
   RequestDedupePolicy,
   RetryPolicy,
-} from "../src/http-client";
+} from '../src/http-client';
 
 type PublicHttpClientTypes = [
   AccessTokenDetail,
@@ -94,19 +96,19 @@ type PublicHttpClientTypes = [
   RetryPolicy,
 ];
 
-describe("public entries", () => {
-  it("根入口只公开 createHttpClient", () => {
-    expect(Object.keys(rootEntry).sort()).toEqual(["createHttpClient"]);
+describe('public entries', () => {
+  it('根入口只公开 createHttpClient', () => {
+    expect(Object.keys(rootEntry).sort()).toEqual(['createHttpClient']);
   });
 
-  it("http-client 子路径公开完整运行时 API", () => {
+  it('http-client 子路径公开完整运行时 API', () => {
     expect(Object.keys(httpClientEntry).sort()).toEqual([
-      "TokenRefreshManager",
-      "createHttpClient",
+      'TokenRefreshManager',
+      'createHttpClient',
     ]);
   });
 
-  it("http-client 子路径保留公开类型", () => {
+  it('http-client 子路径保留公开类型', () => {
     const contract: PublicHttpClientTypes | undefined = undefined;
     expect(contract).toBeUndefined();
   });
@@ -139,26 +141,22 @@ git mv packages/fzkit/src/utils packages/fzkit/src/http-client/utils
 新建 `packages/fzkit/src/index.ts`：
 
 ```ts
-export { createHttpClient } from "./http-client/create-http-client";
+export { createHttpClient } from './http-client/create-http-client';
 ```
 
 保留 `packages/fzkit/src/http-client/index.ts` 的完整公开清单：
 
 ```ts
-export { createHttpClient } from "./create-http-client";
-export { TokenRefreshManager } from "./token-refresh-manager";
-export type { AccessTokenDetail, AccessTokenResult } from "./types/token";
-export type {
-  BusinessResponseResult,
-  ErrorContext,
-  ErrorMessages,
-} from "./types/common";
+export { createHttpClient } from './create-http-client';
+export { TokenRefreshManager } from './token-refresh-manager';
+export type { AccessTokenDetail, AccessTokenResult } from './types/token';
+export type { BusinessResponseResult, ErrorContext, ErrorMessages } from './types/common';
 export type {
   DedupePolicy,
   HttpClientOptions,
   RequestDedupePolicy,
   RetryPolicy,
-} from "./types/http-client-options";
+} from './types/http-client-options';
 ```
 
 - [ ] **Step 4: 修正测试中的源码引用**
@@ -178,7 +176,7 @@ export type {
 `adversarial-auth-edge.test.ts` 与 `adversarial-auth-refresh.test.ts` 中同时使用 `TokenRefreshManager` 的静态导入改为：
 
 ```ts
-import { createHttpClient, TokenRefreshManager } from "../../src/http-client";
+import { createHttpClient, TokenRefreshManager } from '../../src/http-client';
 ```
 
 只使用 `createHttpClient` 的集成测试继续从 `../../src` 导入，用于验证根入口。
@@ -205,12 +203,14 @@ git commit -m "refactor: reorganize fzkit package entries"
 ### Task 2: 配置双入口构建与 npm 元数据
 
 **Files:**
+
 - Modify: `package.json`
 - Modify: `packages/fzkit/package.json`
 - Create: `packages/fzkit/tsdown.config.ts`
 - Modify: `yarn.lock`
 
 **Interfaces:**
+
 - Consumes: Task 1 的 `src/index.ts` 和 `src/http-client/index.ts`。
 - Produces: `dist/index.{mjs,cjs,d.mts,d.cts}`。
 - Produces: `dist/http-client/index.{mjs,cjs,d.mts,d.cts}`。
@@ -221,11 +221,8 @@ git commit -m "refactor: reorganize fzkit package entries"
 在 `packages/fzkit/tests/public-entry.test.ts` 追加对入口名称的常量，供后续打包检查复用语义：
 
 ```ts
-const ROOT_RUNTIME_EXPORTS = ["createHttpClient"];
-const HTTP_CLIENT_RUNTIME_EXPORTS = [
-  "TokenRefreshManager",
-  "createHttpClient",
-];
+const ROOT_RUNTIME_EXPORTS = ['createHttpClient'];
+const HTTP_CLIENT_RUNTIME_EXPORTS = ['TokenRefreshManager', 'createHttpClient'];
 ```
 
 把原测试中的两个内联数组替换为对应常量。此时测试仍通过，但构建尚不会生成子路径产物。
@@ -267,14 +264,7 @@ Expected: PASS，证明旧构建尚未生成目标子路径入口。
   "bugs": {
     "url": "https://github.com/fengzai6/fzkit/issues"
   },
-  "keywords": [
-    "axios",
-    "http-client",
-    "token-refresh",
-    "retry",
-    "dedupe",
-    "typescript"
-  ],
+  "keywords": ["axios", "http-client", "token-refresh", "retry", "dedupe", "typescript"],
   "sideEffects": false,
   "exports": {
     ".": {
@@ -333,14 +323,14 @@ Expected: PASS，证明旧构建尚未生成目标子路径入口。
 创建 `packages/fzkit/tsdown.config.ts`：
 
 ```ts
-import { defineConfig } from "tsdown";
+import { defineConfig } from 'tsdown';
 
 export default defineConfig({
   entry: {
-    index: "src/index.ts",
-    "http-client/index": "src/http-client/index.ts",
+    index: 'src/index.ts',
+    'http-client/index': 'src/http-client/index.ts',
   },
-  format: ["esm", "cjs"],
+  format: ['esm', 'cjs'],
   dts: true,
   sourcemap: true,
   clean: true,
@@ -386,11 +376,13 @@ git commit -m "build: configure fzkit package outputs"
 ### Task 3: 增加 npm 压缩包与入口校验
 
 **Files:**
+
 - Create: `packages/fzkit/scripts/check-package-types.ts`
 - Create: `packages/fzkit/scripts/check-package.mjs`
 - Modify: `packages/fzkit/package.json`
 
 **Interfaces:**
+
 - Consumes: Task 2 的双入口构建产物和 package exports。
 - Produces: `yarn workspace fzkit check:package` 发布前校验命令。
 - Verifies: ESM/CJS 自引用、运行时导出集合、TypeScript 消费者类型解析、npm pack 内容白名单。
@@ -412,7 +404,7 @@ Expected: FAIL，提示找不到 `scripts/check-package.mjs`。
 创建 `packages/fzkit/scripts/check-package-types.ts`：
 
 ```ts
-import { createHttpClient } from "fzkit";
+import { createHttpClient } from 'fzkit';
 import {
   TokenRefreshManager,
   type AccessTokenDetail,
@@ -424,7 +416,7 @@ import {
   type HttpClientOptions,
   type RequestDedupePolicy,
   type RetryPolicy,
-} from "fzkit/http-client";
+} from 'fzkit/http-client';
 
 type PublicHttpClientTypes = [
   AccessTokenDetail,
@@ -452,106 +444,94 @@ void publicTypes;
 创建 `packages/fzkit/scripts/check-package.mjs`：
 
 ```js
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { createRequire } from "node:module";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const ROOT_RUNTIME_EXPORTS = ["createHttpClient"];
-const HTTP_CLIENT_RUNTIME_EXPORTS = [
-  "TokenRefreshManager",
-  "createHttpClient",
-];
+const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const ROOT_RUNTIME_EXPORTS = ['createHttpClient'];
+const HTTP_CLIENT_RUNTIME_EXPORTS = ['TokenRefreshManager', 'createHttpClient'];
 const REQUIRED_FILES = [
-  "LICENSE",
-  "README.md",
-  "package.json",
-  "dist/index.cjs",
-  "dist/index.d.cts",
-  "dist/index.d.mts",
-  "dist/index.mjs",
-  "dist/http-client/index.cjs",
-  "dist/http-client/index.d.cts",
-  "dist/http-client/index.d.mts",
-  "dist/http-client/index.mjs",
+  'LICENSE',
+  'README.md',
+  'package.json',
+  'dist/index.cjs',
+  'dist/index.d.cts',
+  'dist/index.d.mts',
+  'dist/index.mjs',
+  'dist/http-client/index.cjs',
+  'dist/http-client/index.d.cts',
+  'dist/http-client/index.d.mts',
+  'dist/http-client/index.mjs',
 ];
 
 const require = createRequire(import.meta.url);
 
 execFileSync(
-  "yarn",
+  'yarn',
   [
-    "tsc",
-    "--noEmit",
-    "--module",
-    "NodeNext",
-    "--moduleResolution",
-    "NodeNext",
-    "--target",
-    "ES2022",
-    "--strict",
-    "--skipLibCheck",
-    "scripts/check-package-types.ts",
+    'tsc',
+    '--noEmit',
+    '--module',
+    'NodeNext',
+    '--moduleResolution',
+    'NodeNext',
+    '--target',
+    'ES2022',
+    '--strict',
+    '--skipLibCheck',
+    'scripts/check-package-types.ts',
   ],
-  { cwd: PACKAGE_ROOT, stdio: "inherit" },
+  { cwd: PACKAGE_ROOT, stdio: 'inherit' }
 );
 
 const assertExports = (module, expected, label) => {
   assert.deepEqual(Object.keys(module).sort(), expected, `${label} exports 不匹配`);
 };
 
-const rootEsm = await import("fzkit");
-const httpClientEsm = await import("fzkit/http-client");
-const rootCjs = require("fzkit");
-const httpClientCjs = require("fzkit/http-client");
+const rootEsm = await import('fzkit');
+const httpClientEsm = await import('fzkit/http-client');
+const rootCjs = require('fzkit');
+const httpClientCjs = require('fzkit/http-client');
 
-assertExports(rootEsm, ROOT_RUNTIME_EXPORTS, "ESM 根入口");
-assertExports(httpClientEsm, HTTP_CLIENT_RUNTIME_EXPORTS, "ESM http-client");
-assertExports(rootCjs, ROOT_RUNTIME_EXPORTS, "CJS 根入口");
-assertExports(httpClientCjs, HTTP_CLIENT_RUNTIME_EXPORTS, "CJS http-client");
+assertExports(rootEsm, ROOT_RUNTIME_EXPORTS, 'ESM 根入口');
+assertExports(httpClientEsm, HTTP_CLIENT_RUNTIME_EXPORTS, 'ESM http-client');
+assertExports(rootCjs, ROOT_RUNTIME_EXPORTS, 'CJS 根入口');
+assertExports(httpClientCjs, HTTP_CLIENT_RUNTIME_EXPORTS, 'CJS http-client');
 
-const cacheDir = mkdtempSync(join(tmpdir(), "fzkit-npm-cache-"));
+const cacheDir = mkdtempSync(join(tmpdir(), 'fzkit-npm-cache-'));
 
 try {
   const output = execFileSync(
-    "npm",
-    [
-      "pack",
-      "--dry-run",
-      "--json",
-      "--ignore-scripts",
-      "--cache",
-      cacheDir,
-    ],
-    { cwd: PACKAGE_ROOT, encoding: "utf8" },
+    'npm',
+    ['pack', '--dry-run', '--json', '--ignore-scripts', '--cache', cacheDir],
+    { cwd: PACKAGE_ROOT, encoding: 'utf8' }
   );
   const [packed] = JSON.parse(output);
   const filePaths = packed.files.map(({ path }) => path);
   const filePathSet = new Set(filePaths);
 
-  assert.equal(packed.name, "fzkit");
-  assert.equal(packed.version, "0.1.0");
+  assert.equal(packed.name, 'fzkit');
+  assert.equal(packed.version, '0.1.0');
 
   for (const path of REQUIRED_FILES) {
     assert(filePathSet.has(path), `npm 包缺少文件: ${path}`);
   }
 
   const unexpectedFiles = filePaths.filter(
-    (path) =>
-      !["LICENSE", "README.md", "package.json"].includes(path) &&
-      !path.startsWith("dist/"),
+    (path) => !['LICENSE', 'README.md', 'package.json'].includes(path) && !path.startsWith('dist/')
   );
 
-  assert.deepEqual(unexpectedFiles, [], "npm 包包含白名单之外的文件");
+  assert.deepEqual(unexpectedFiles, [], 'npm 包包含白名单之外的文件');
 } finally {
   rmSync(cacheDir, { recursive: true, force: true });
 }
 
-console.log("fzkit package validation passed");
+console.log('fzkit package validation passed');
 ```
 
 - [ ] **Step 4: 构建并运行发布包校验**
@@ -580,6 +560,7 @@ git commit -m "chore: validate fzkit package contents"
 ### Task 4: 同步用户文档和稳定决策
 
 **Files:**
+
 - Modify: `README.md`
 - Modify: `TODO.md`
 - Modify: `packages/fzkit/README.md`
@@ -587,6 +568,7 @@ git commit -m "chore: validate fzkit package contents"
 - Modify: `packages/fzkit/tests/README.md`
 
 **Interfaces:**
+
 - Documents: `npm install fzkit axios`。
 - Documents: `import { createHttpClient } from "fzkit"`。
 - Documents: 完整类型和 `TokenRefreshManager` 从 `fzkit/http-client` 导入。
@@ -618,17 +600,13 @@ yarn workspace @fzkit/http-client ...      -> yarn workspace fzkit ...
 快速开始固定使用：
 
 ```ts
-import { createHttpClient } from "fzkit";
+import { createHttpClient } from 'fzkit';
 ```
 
 完整 API 示例固定使用：
 
 ```ts
-import {
-  createHttpClient,
-  TokenRefreshManager,
-  type HttpClientOptions,
-} from "fzkit/http-client";
+import { createHttpClient, TokenRefreshManager, type HttpClientOptions } from 'fzkit/http-client';
 ```
 
 - [ ] **Step 3: 更新仓库 README、测试说明和待办**
@@ -677,10 +655,12 @@ git commit -m "docs: update fzkit package usage"
 ### Task 5: 增加 CI 与 Trusted Publishing workflow
 
 **Files:**
+
 - Create: `.github/workflows/ci.yml`
 - Create: `.github/workflows/publish-npm.yml`
 
 **Interfaces:**
+
 - Consumes: 根脚本 `type-check`、`test`、`build`。
 - Consumes: `yarn workspace fzkit check:package`。
 - Produces: push/PR 自动校验。
@@ -707,7 +687,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: '24'
           cache: yarn
 
       - run: corepack enable
@@ -728,7 +708,7 @@ name: Publish Package
 on:
   push:
     tags:
-      - "v*"
+      - 'v*'
 
 permissions:
   contents: read
@@ -742,8 +722,8 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
           cache: yarn
 
       - run: corepack enable

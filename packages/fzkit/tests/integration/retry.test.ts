@@ -1,6 +1,6 @@
-import axios from "axios";
-import { describe, expect, it, vi } from "vitest";
-import { createHttpClient } from "../../src";
+import axios from 'axios';
+import { describe, expect, it, vi } from 'vitest';
+import { createHttpClient } from '../../src';
 import {
   createRefreshAccessToken,
   createTokenStore,
@@ -9,7 +9,7 @@ import {
   queueCustomHandler,
   queueMatchedHandler,
   queueResponse,
-} from "../test-utils/http-test-server";
+} from '../test-utils/http-test-server';
 
 describe('createHttpClient / retry', () => {
   describe('retryPolicy', () => {
@@ -212,10 +212,7 @@ describe('createHttpClient / retry', () => {
 
       await expect(slowRequest).resolves.toMatchObject({ data: { ok: true } });
       expect(refreshAccessToken).toHaveBeenCalledTimes(1);
-      expect(slowRequestAuthorizations).toEqual([
-        'Bearer old-access',
-        'Bearer new-access',
-      ]);
+      expect(slowRequestAuthorizations).toEqual(['Bearer old-access', 'Bearer new-access']);
     });
 
     it('显式 Authorization 在 5xx 重试时保持不变', async () => {
@@ -243,10 +240,7 @@ describe('createHttpClient / retry', () => {
         headers: { Authorization: 'Bearer explicit-token' },
       });
 
-      expect(authorizations).toEqual([
-        'Bearer explicit-token',
-        'Bearer explicit-token',
-      ]);
+      expect(authorizations).toEqual(['Bearer explicit-token', 'Bearer explicit-token']);
       expect(getAccessToken).not.toHaveBeenCalled();
     });
 
@@ -325,7 +319,7 @@ describe('createHttpClient / retry', () => {
       await expect(
         http.get('/profile', {
           headers: { Authorization: '' },
-        }),
+        })
       ).rejects.toMatchObject({
         response: { status: 401 },
       });

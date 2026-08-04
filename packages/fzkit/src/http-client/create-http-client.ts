@@ -1,10 +1,6 @@
 import type { InternalAxiosRequestConfig } from 'axios';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
-import {
-  DEFAULT_MESSAGES,
-  DEFAULT_REQUEST_TIMEOUT_MS,
-  SESSION_RECOVERY_RESULT,
-} from './constants';
+import { DEFAULT_MESSAGES, DEFAULT_REQUEST_TIMEOUT_MS, SESSION_RECOVERY_RESULT } from './constants';
 import { createDedupeAdapter } from './create-dedupe-adapter';
 import { createSessionRecovery } from './create-session-recovery';
 import { createSseClient } from './sse/create-sse-client';
@@ -116,83 +112,106 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     },
   });
 
-  const getDefaultSseHeaders = (method: "GET" | "POST"): HeadersInit => {
+  const getDefaultSseHeaders = (method: 'GET' | 'POST'): HeadersInit => {
     const headers = new Headers(instance.defaults.headers.common as unknown as HeadersInit);
     new Headers(
-      (method === "GET" ? instance.defaults.headers.get : instance.defaults.headers.post) as unknown as HeadersInit,
+      (method === 'GET'
+        ? instance.defaults.headers.get
+        : instance.defaults.headers.post) as unknown as HeadersInit
     ).forEach((value, name) => headers.set(name, value));
     return headers;
   };
 
   instance.sse = createSseClient({
     baseURL: () => instance.defaults.baseURL,
-    defaultCredentials: instance.defaults.withCredentials === true ? "include" : undefined,
+    defaultCredentials: instance.defaults.withCredentials === true ? 'include' : undefined,
     defaultHeaders: (method) => getDefaultSseHeaders(method),
     prepareHeaders: async (sseOptions, requestUrl, lastEventId) => {
-      const method = sseOptions.method ?? "GET";
+      const method = sseOptions.method ?? 'GET';
       const headers = new Headers(getDefaultSseHeaders(method));
       const accessTokenHeaderName = resolvedOptions.accessTokenHeaderName;
       new Headers(sseOptions.headers).forEach((value, name) => {
-        if (name.toLowerCase() !== "last-event-id") headers.set(name, value);
+        if (name.toLowerCase() !== 'last-event-id') headers.set(name, value);
       });
       const requestAuthorization = headers.get(accessTokenHeaderName);
-      const explicitIntent = resolveExplicitAuthIntent(requestAuthorization, resolvedOptions.accessTokenPrefix);
+      const explicitIntent = resolveExplicitAuthIntent(
+        requestAuthorization,
+        resolvedOptions.accessTokenPrefix
+      );
       const providerHeaders = sanitizeProviderHeaders(
         resolvedOptions.headersProvider ? await resolvedOptions.headersProvider() : undefined,
-        accessTokenHeaderName,
+        accessTokenHeaderName
       );
       new Headers(providerHeaders).forEach((value, name) => headers.set(name, value));
       if (!explicitIntent.isExplicit) {
         let tokenResult = await resolvedOptions.getAccessToken();
         const tokenDetails = normalizeTokenResult(tokenResult);
         if (
-          sessionRecovery.isRefreshEnabled() && tokenDetails.token && tokenDetails.expiresAt &&
-          resolvedOptions.refreshBufferMs > 0 && isTokenExpiringSoon(tokenDetails.expiresAt, resolvedOptions.refreshBufferMs) &&
+          sessionRecovery.isRefreshEnabled() &&
+          tokenDetails.token &&
+          tokenDetails.expiresAt &&
+          resolvedOptions.refreshBufferMs > 0 &&
+          isTokenExpiringSoon(tokenDetails.expiresAt, resolvedOptions.refreshBufferMs) &&
           !shouldSkipRefreshUrl(resolvedOptions.skipRefreshUrls, requestUrl)
         ) {
           const refreshResult = await sessionRecovery.refresh();
-          if (refreshResult.type === "success") tokenResult = await resolvedOptions.getAccessToken();
+          if (refreshResult.type === 'success')
+            tokenResult = await resolvedOptions.getAccessToken();
         }
         const token = normalizeTokenResult(tokenResult).token;
-        if (token) headers.set(accessTokenHeaderName, formatAccessToken(resolvedOptions.accessTokenPrefix, token));
+        if (token)
+          headers.set(
+            accessTokenHeaderName,
+            formatAccessToken(resolvedOptions.accessTokenPrefix, token)
+          );
       }
-      if (!headers.has("Accept")) headers.set("Accept", "text/event-stream");
-      if (lastEventId !== undefined) headers.set("Last-Event-ID", lastEventId);
+      if (!headers.has('Accept')) headers.set('Accept', 'text/event-stream');
+      if (lastEventId !== undefined) headers.set('Last-Event-ID', lastEventId);
       return {
         headers,
         explicitAuthorization: explicitIntent.isExplicit,
         skipRefresh: shouldSkipRefreshUrl(resolvedOptions.skipRefreshUrls, requestUrl),
       };
     },
-    getUsedToken: (headers) => extractBareAccessToken(
-      headers.get(resolvedOptions.accessTokenHeaderName),
-      resolvedOptions.accessTokenPrefix,
-    ),
+    getUsedToken: (headers) =>
+      extractBareAccessToken(
+        headers.get(resolvedOptions.accessTokenHeaderName),
+        resolvedOptions.accessTokenPrefix
+      ),
     createUnauthorizedHandler: () => async (state) => {
-      if (shouldBypassSessionRecovery({
-        skipRefresh: state.skipRefresh,
-        explicitAuthorization: state.explicitAuthorization,
-      })) return "close";
+      if (
+        shouldBypassSessionRecovery({
+          skipRefresh: state.skipRefresh,
+          explicitAuthorization: state.explicitAuthorization,
+        })
+      )
+        return 'close';
       if (!sessionRecovery.isRefreshEnabled()) {
-        await handleAuthFailure(new Error(`SSE request failed with status ${resolvedOptions.unauthorizedStatusCode}`));
-        return "close";
+        await handleAuthFailure(
+          new Error(`SSE request failed with status ${resolvedOptions.unauthorizedStatusCode}`)
+        );
+        return 'close';
       }
       const recovery = await sessionRecovery.recoverUnauthorized(state);
-      if (recovery.type === SESSION_RECOVERY_RESULT.retry) return "retry";
-      if (recovery.type === SESSION_RECOVERY_RESULT.transientFailure) return "transient";
-      if (recovery.type === SESSION_RECOVERY_RESULT.authFailure || recovery.type === SESSION_RECOVERY_RESULT.loginExpired) {
+      if (recovery.type === SESSION_RECOVERY_RESULT.retry) return 'retry';
+      if (recovery.type === SESSION_RECOVERY_RESULT.transientFailure) return 'transient';
+      if (
+        recovery.type === SESSION_RECOVERY_RESULT.authFailure ||
+        recovery.type === SESSION_RECOVERY_RESULT.loginExpired
+      ) {
         await rejectSessionRecoveryFailure(
           recovery.type === SESSION_RECOVERY_RESULT.loginExpired
             ? { type: SESSION_RECOVERY_RESULT.authFailure }
-            : recovery,
+            : recovery
         );
       }
-      return "close";
+      return 'close';
     },
   });
 
   const rejectSessionRecoveryFailure = async (recovery: {
-    type: typeof SESSION_RECOVERY_RESULT.authFailure | typeof SESSION_RECOVERY_RESULT.transientFailure;
+    type:
+      typeof SESSION_RECOVERY_RESULT.authFailure | typeof SESSION_RECOVERY_RESULT.transientFailure;
     error?: Error;
     handled?: boolean;
   }): Promise<never> => {
@@ -304,10 +323,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     const accessTokenPrefix = resolvedOptions.accessTokenPrefix;
 
     // headersProvider 不得提供鉴权 header：大小写不敏感剔除后，再快照供 dedupe key 使用
-    const sanitizedProviderHeaders = sanitizeProviderHeaders(
-      runtimeHeaders,
-      accessTokenHeaderName
-    );
+    const sanitizedProviderHeaders = sanitizeProviderHeaders(runtimeHeaders, accessTokenHeaderName);
     config.__dedupeProviderHeaders = sanitizedProviderHeaders
       ? { ...sanitizedProviderHeaders }
       : headersProvider
@@ -369,10 +385,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
           }
         }
 
-        headers.set(
-          accessTokenHeaderName,
-          formatAccessToken(accessTokenPrefix, token)
-        );
+        headers.set(accessTokenHeaderName, formatAccessToken(accessTokenPrefix, token));
         config.__accessTokenUsed = token;
         config.__tokenInjected = true;
       }
@@ -386,10 +399,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       // 恢复写回路径：记录当前实际 token 指纹
       const currentAuthorization = headers.get(accessTokenHeaderName);
       if (currentAuthorization != null) {
-        config.__accessTokenUsed = extractBareAccessToken(
-          currentAuthorization,
-          accessTokenPrefix
-        );
+        config.__accessTokenUsed = extractBareAccessToken(currentAuthorization, accessTokenPrefix);
       }
     }
 
@@ -462,8 +472,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     },
     async (error: AxiosError) => {
       const config = error.config as
-        | (InternalAxiosRequestConfig & InternalAxiosRequestState)
-        | undefined;
+        (InternalAxiosRequestConfig & InternalAxiosRequestState) | undefined;
 
       const normalizedError = normalizeError(error);
 

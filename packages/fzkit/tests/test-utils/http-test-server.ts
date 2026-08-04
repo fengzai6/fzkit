@@ -4,11 +4,11 @@ import axios, {
   type AxiosAdapter,
   type AxiosResponse,
   type InternalAxiosRequestConfig,
-} from "axios";
-import { afterEach, vi } from "vitest";
+} from 'axios';
+import { afterEach, vi } from 'vitest';
 
 type AdapterHandler = (
-  config: InternalAxiosRequestConfig,
+  config: InternalAxiosRequestConfig
 ) => Promise<Partial<AxiosResponse> | AxiosResponse>;
 
 type MatchedAdapterHandler = {
@@ -21,13 +21,13 @@ const matchedHandlers: MatchedAdapterHandler[] = [];
 
 const settleSuccess = async (
   config: InternalAxiosRequestConfig,
-  partial: Partial<AxiosResponse>,
+  partial: Partial<AxiosResponse>
 ): Promise<AxiosResponse> => {
   // adapter 只返回原始响应；transformResponse 由 axios dispatchRequest 负责
   return {
     data: partial.data ?? null,
     status: partial.status ?? 200,
-    statusText: partial.statusText ?? "OK",
+    statusText: partial.statusText ?? 'OK',
     headers: partial.headers ?? {},
     config,
     request: partial.request ?? { mock: true },
@@ -42,21 +42,21 @@ const settleError = async (
     data?: unknown;
     code?: string;
     networkError?: boolean;
-  },
+  }
 ): Promise<never> => {
   if (errorLike.networkError || errorLike.status === undefined) {
     throw new AxiosError(
-      errorLike.message ?? "Network Error",
+      errorLike.message ?? 'Network Error',
       errorLike.code ?? AxiosError.ERR_NETWORK,
       config,
-      { mock: true },
+      { mock: true }
     );
   }
 
   const response: AxiosResponse = {
     data: errorLike.data ?? null,
     status: errorLike.status,
-    statusText: "Error",
+    statusText: 'Error',
     headers: {},
     config,
     request: { mock: true },
@@ -67,7 +67,7 @@ const settleError = async (
     AxiosError.ERR_BAD_RESPONSE,
     config,
     { mock: true },
-    response,
+    response
   );
 };
 
@@ -80,9 +80,9 @@ const testAdapter: AxiosAdapter = async (config) => {
 
   if (!handler) {
     throw new AxiosError(
-      `No test handler for ${String(config.method ?? "get").toUpperCase()} ${config.baseURL ?? ""}${config.url ?? ""}`,
+      `No test handler for ${String(config.method ?? 'get').toUpperCase()} ${config.baseURL ?? ''}${config.url ?? ''}`,
       AxiosError.ERR_BAD_REQUEST,
-      config,
+      config
     );
   }
 
@@ -94,7 +94,7 @@ const testAdapter: AxiosAdapter = async (config) => {
       throw error;
     }
 
-    if (error && typeof error === "object" && "status" in error) {
+    if (error && typeof error === 'object' && 'status' in error) {
       const e = error as {
         message?: string;
         status?: number;
@@ -114,14 +114,14 @@ const testAdapter: AxiosAdapter = async (config) => {
 const originalCreate = axios.create.bind(axios);
 const originalPost = axios.post.bind(axios);
 
-vi.spyOn(axios, "create").mockImplementation((config) => {
+vi.spyOn(axios, 'create').mockImplementation((config) => {
   return originalCreate({
     adapter: testAdapter,
     ...config,
   });
 });
 
-vi.spyOn(axios, "post").mockImplementation((url, data, config) => {
+vi.spyOn(axios, 'post').mockImplementation((url, data, config) => {
   return originalPost(url, data, {
     adapter: testAdapter,
     ...config,
@@ -131,7 +131,7 @@ vi.spyOn(axios, "post").mockImplementation((url, data, config) => {
 export const queueResponse = (response: {
   status: number;
   data: unknown;
-  headers?: AxiosResponse["headers"];
+  headers?: AxiosResponse['headers'];
   statusText?: string;
 }) => {
   queuedHandlers.push(async () => response);
@@ -143,13 +143,13 @@ export const queueCustomHandler = (handler: AdapterHandler) => {
 
 export const queueMatchedHandler = (
   matcher: (config: InternalAxiosRequestConfig) => boolean,
-  handler: AdapterHandler,
+  handler: AdapterHandler
 ) => {
   matchedHandlers.push({ matcher, handler });
 };
 
 export const queueAxiosError = ({
-  message = "Request failed",
+  message = 'Request failed',
   status,
   data,
   networkError = false,
@@ -166,10 +166,7 @@ export const queueAxiosError = ({
   });
 };
 
-export const createTokenStore = (
-  initialAccessToken: string,
-  initialRefreshToken: string,
-) => {
+export const createTokenStore = (initialAccessToken: string, initialRefreshToken: string) => {
   let accessToken = initialAccessToken;
   let refreshToken = initialRefreshToken;
 
@@ -183,29 +180,27 @@ export const createTokenStore = (
       refreshToken = nextRefreshToken;
     }),
     clearAuth: vi.fn(() => {
-      accessToken = "";
-      refreshToken = "";
+      accessToken = '';
+      refreshToken = '';
     }),
   };
 };
 
-export const createRefreshAccessToken = (
-  tokenStore: ReturnType<typeof createTokenStore>,
-) => {
+export const createRefreshAccessToken = (tokenStore: ReturnType<typeof createTokenStore>) => {
   return async () => {
     const refreshToken = await tokenStore.getRefreshToken();
     if (!refreshToken) {
-      throw new Error("missing refreshToken");
+      throw new Error('missing refreshToken');
     }
 
-    const response = await axios.post("/auth/refresh", { refreshToken });
+    const response = await axios.post('/auth/refresh', { refreshToken });
     const data = response.data as {
       accessToken?: string;
       refreshToken?: string;
     };
 
     if (!data.accessToken) {
-      throw new Error("missing accessToken");
+      throw new Error('missing accessToken');
     }
 
     tokenStore.setAccessToken(data.accessToken);
@@ -221,10 +216,7 @@ export const wait = (ms: number) =>
     setTimeout(resolve, ms);
   });
 
-export const getHeader = (
-  headers: unknown,
-  name: string,
-): string | undefined => {
+export const getHeader = (headers: unknown, name: string): string | undefined => {
   if (!headers) return undefined;
 
   if (headers instanceof AxiosHeaders) {
@@ -232,7 +224,7 @@ export const getHeader = (
     return value == null ? undefined : String(value);
   }
 
-  if (typeof headers === "object") {
+  if (typeof headers === 'object') {
     const record = headers as Record<string, unknown>;
     const direct = record[name] ?? record[name.toLowerCase()] ?? record[name.toUpperCase()];
     if (direct == null) return undefined;

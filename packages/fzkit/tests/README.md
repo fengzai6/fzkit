@@ -45,33 +45,33 @@ tests/
 
 ## 分层约定
 
-| 目录 | 职责 | 原则 |
-| --- | --- | --- |
-| `unit/` | 工具函数与策略纯逻辑 | 不经过完整 axios 拦截器链路；边界矩阵放这里 |
-| `integration/` | `createHttpClient` 集成行为 | 使用真实 axios，只 mock 网络响应 |
+| 目录           | 职责                        | 原则                                        |
+| -------------- | --------------------------- | ------------------------------------------- |
+| `unit/`        | 工具函数与策略纯逻辑        | 不经过完整 axios 拦截器链路；边界矩阵放这里 |
+| `integration/` | `createHttpClient` 集成行为 | 使用真实 axios，只 mock 网络响应            |
 
 ## 集成测试按主题拆分
 
-| 文件 | 覆盖主题 |
-| --- | --- |
-| `core.test.ts` | axiosConfig 透传、token 注入、基础错误透传 |
-| `auth-refresh.test.ts` | 401/业务失效刷新、并发刷新合并、共享 manager、未启用刷新 |
-| `headers-provider.test.ts` | 动态 headers 注入与覆盖规则 |
-| `retry.test.ts` | 通用 retryPolicy，以及 401 优先于通用重试 |
-| `dedupe.test.ts` | in-flight GET 合并、请求级开关、与 refresh/retry 交互 |
-| `hooks.test.ts` | `onError` / `onBusinessResponse` |
-| `edge-cases.test.ts` | skipRefresh、空 token、refresh 失败语义、回调错误透传等边界 |
-| `cooldown.test.ts` | refresh 冷却窗口与时间边界 |
-| `proactive-refresh.test.ts` | `expiresAt` 驱动的主动刷新 |
+| 文件                        | 覆盖主题                                                    |
+| --------------------------- | ----------------------------------------------------------- |
+| `core.test.ts`              | axiosConfig 透传、token 注入、基础错误透传                  |
+| `auth-refresh.test.ts`      | 401/业务失效刷新、并发刷新合并、共享 manager、未启用刷新    |
+| `headers-provider.test.ts`  | 动态 headers 注入与覆盖规则                                 |
+| `retry.test.ts`             | 通用 retryPolicy，以及 401 优先于通用重试                   |
+| `dedupe.test.ts`            | in-flight GET 合并、请求级开关、与 refresh/retry 交互       |
+| `hooks.test.ts`             | `onError` / `onBusinessResponse`                            |
+| `edge-cases.test.ts`        | skipRefresh、空 token、refresh 失败语义、回调错误透传等边界 |
+| `cooldown.test.ts`          | refresh 冷却窗口与时间边界                                  |
+| `proactive-refresh.test.ts` | `expiresAt` 驱动的主动刷新                                  |
 
 ## 单元测试
 
-| 文件 | 覆盖主题 |
-| --- | --- |
-| `error.test.ts` | `normalizeError` / `invokeOnError` |
-| `refresh.test.ts` | `shouldSkipRefresh` / `defaultIsRefreshFailure` |
+| 文件                   | 覆盖主题                                                          |
+| ---------------------- | ----------------------------------------------------------------- |
+| `error.test.ts`        | `normalizeError` / `invokeOnError`                                |
+| `refresh.test.ts`      | `shouldSkipRefresh` / `defaultIsRefreshFailure`                   |
 | `retry-policy.test.ts` | `defaultShouldRetry` / `defaultRetryDelay` / `resolveRetryPolicy` |
-| `token.test.ts` | `formatAccessToken` / `normalizeTokenResult` |
+| `token.test.ts`        | `formatAccessToken` / `normalizeTokenResult`                      |
 
 ## 维护约定
 

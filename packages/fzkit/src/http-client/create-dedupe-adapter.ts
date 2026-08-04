@@ -1,8 +1,4 @@
-import type {
-  AxiosAdapter,
-  AxiosResponse,
-  InternalAxiosRequestConfig,
-} from 'axios';
+import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import axios, { AxiosError } from 'axios';
 import type { DedupeManager, SharedPendingEntry } from './dedupe-manager';
 import type { InternalAxiosRequestState } from './types/common';
@@ -46,9 +42,11 @@ const forkError = (error: unknown, config: InternalAxiosRequestConfig): unknown 
     forked.name = error.name;
     forked.stack = error.stack;
     if ('cause' in error) {
-      (forked as Error & { cause?: unknown }).cause = (error as Error & {
-        cause?: unknown;
-      }).cause;
+      (forked as Error & { cause?: unknown }).cause = (
+        error as Error & {
+          cause?: unknown;
+        }
+      ).cause;
     }
     return forked;
   }
@@ -87,12 +85,7 @@ export const createDedupeAdapter = ({
   ): SharedPendingEntry<AxiosResponse> => {
     const controller = new AbortController();
     // 剥离调用方 cancel / timeout，改绑内部 controller；timeout 由 manager 统一调度
-    const {
-      signal: _signal,
-      cancelToken: _cancelToken,
-      timeout: _timeout,
-      ...rest
-    } = config;
+    const { signal: _signal, cancelToken: _cancelToken, timeout: _timeout, ...rest } = config;
 
     const sharedConfig = {
       ...rest,
@@ -179,9 +172,7 @@ export const createDedupeAdapter = ({
             (axios.isAxiosError(error) && error.code === AxiosError.ERR_CANCELED)
           ) {
             if (entry.abortReason === 'timeout') {
-              onConsumerLeave(
-                createTimeoutError(config, entry.maxTimeoutMs || timeoutMs || 0)
-              );
+              onConsumerLeave(createTimeoutError(config, entry.maxTimeoutMs || timeoutMs || 0));
               return;
             }
             onConsumerLeave(createCanceledError(config));

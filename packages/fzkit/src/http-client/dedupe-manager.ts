@@ -1,6 +1,6 @@
-import type { AxiosRequestConfig } from "axios";
-import { DEDUPE_AUTH_FINGERPRINT } from "./constants";
-import type { InternalAxiosRequestState } from "./types/common";
+import type { AxiosRequestConfig } from 'axios';
+import { DEDUPE_AUTH_FINGERPRINT } from './constants';
+import type { InternalAxiosRequestState } from './types/common';
 
 /**
  * 共享 in-flight 请求的运行时状态。
@@ -25,7 +25,7 @@ export interface SharedPendingEntry<T = unknown> {
   /** 已关闭：不可再 join，防止 abort 后 race 复用 */
   closed: boolean;
   /** 关闭原因，供 consumer 映射错误语义 */
-  abortReason?: "timeout" | "release";
+  abortReason?: 'timeout' | 'release';
 }
 
 /**
@@ -47,9 +47,9 @@ export class DedupeManager {
    * 由 lower-case method + baseURL + url + 稳定序列化 params + headersProvider 快照 + 鉴权指纹组成。
    */
   private defaultGenerateKey(config: AxiosRequestConfig): string {
-    const method = (config.method ?? "get").toLowerCase();
-    const baseURL = config.baseURL ?? "";
-    const url = config.url ?? "";
+    const method = (config.method ?? 'get').toLowerCase();
+    const baseURL = config.baseURL ?? '';
+    const url = config.url ?? '';
     const sortedParams = this.stableSerialize(config.params);
     const state = config as AxiosRequestConfig & InternalAxiosRequestState;
     const providerHeaders = this.stableSerialize(state.__dedupeProviderHeaders ?? null);
@@ -60,28 +60,28 @@ export class DedupeManager {
 
   private stableSerialize(value: unknown): string {
     if (value == null) {
-      return "";
+      return '';
     }
 
     return JSON.stringify(this.normalizeForSerialize(value, new WeakSet<object>()));
   }
 
   private normalizeForSerialize(value: unknown, seen: WeakSet<object>): unknown {
-    if (value == null || typeof value !== "object") {
+    if (value == null || typeof value !== 'object') {
       return value;
     }
 
     if (seen.has(value)) {
-      throw new TypeError("Circular structure in dedupe key serialization");
+      throw new TypeError('Circular structure in dedupe key serialization');
     }
 
     if (value instanceof Date) {
-      return { __type: "Date", value: value.toISOString() };
+      return { __type: 'Date', value: value.toISOString() };
     }
 
     if (value instanceof URLSearchParams) {
       return {
-        __type: "URLSearchParams",
+        __type: 'URLSearchParams',
         value: Array.from(value.entries()).sort(([a], [b]) => a.localeCompare(b)),
       };
     }
@@ -91,7 +91,7 @@ export class DedupeManager {
       try {
         const items = Array.from(value).map((item) => this.normalizeForSerialize(item, seen));
         return {
-          __type: "Set",
+          __type: 'Set',
           value: items
             .map((item) => JSON.stringify(item))
             .sort((a, b) => a.localeCompare(b))
@@ -110,10 +110,10 @@ export class DedupeManager {
             [
               this.normalizeForSerialize(key, seen),
               this.normalizeForSerialize(nested, seen),
-            ] as const,
+            ] as const
         );
         return {
-          __type: "Map",
+          __type: 'Map',
           value: entries
             .map(([key, nested]) => [JSON.stringify(key), key, nested] as const)
             .sort(([a], [b]) => a.localeCompare(b))
@@ -133,7 +133,7 @@ export class DedupeManager {
       return Object.fromEntries(
         Object.entries(value as Record<string, unknown>)
           .sort(([a], [b]) => a.localeCompare(b))
-          .map(([key, nested]) => [key, this.normalizeForSerialize(nested, seen)]),
+          .map(([key, nested]) => [key, this.normalizeForSerialize(nested, seen)])
       );
     } finally {
       seen.delete(value);
@@ -145,7 +145,7 @@ export class DedupeManager {
    */
   getKey(config: AxiosRequestConfig): string {
     const key = this.generateKey(config);
-    if (typeof key !== "string" || key.trim() === "") {
+    if (typeof key !== 'string' || key.trim() === '') {
       return this.defaultGenerateKey(config);
     }
     return key;
@@ -206,7 +206,7 @@ export class DedupeManager {
     }
 
     if (entry.refCount === 0) {
-      this.abortEntry(entry, "release");
+      this.abortEntry(entry, 'release');
       return;
     }
 
@@ -239,16 +239,16 @@ export class DedupeManager {
     this.clearTimer(entry);
 
     if (remaining <= 0) {
-      this.abortEntry(entry, "timeout");
+      this.abortEntry(entry, 'timeout');
       return;
     }
 
     entry.timeoutId = setTimeout(() => {
-      this.abortEntry(entry, "timeout");
+      this.abortEntry(entry, 'timeout');
     }, remaining);
   }
 
-  private abortEntry(entry: SharedPendingEntry, reason: "timeout" | "release"): void {
+  private abortEntry(entry: SharedPendingEntry, reason: 'timeout' | 'release'): void {
     if (entry.closed) {
       return;
     }

@@ -1,13 +1,13 @@
-import axios from "axios";
-import { describe, expect, it, vi } from "vitest";
-import { createHttpClient } from "../../src";
+import axios from 'axios';
+import { describe, expect, it, vi } from 'vitest';
+import { createHttpClient } from '../../src';
 import {
   createRefreshAccessToken,
   createTokenStore,
   getHeader,
   queueAxiosError,
   queueCustomHandler,
-} from "../test-utils/http-test-server";
+} from '../test-utils/http-test-server';
 
 describe('createHttpClient / core', () => {
   it('会透传 axiosConfig 到客户端 defaults', () => {
@@ -28,9 +28,7 @@ describe('createHttpClient / core', () => {
     expect(http.defaults.baseURL).toBe('/api');
     expect(http.defaults.timeout).toBe(20 * 1000);
     expect(http.defaults.withCredentials).toBe(true);
-    expect(http.defaults.headers.common?.['X-App'] ?? http.defaults.headers['X-App']).toBe(
-      'web',
-    );
+    expect(http.defaults.headers.common?.['X-App'] ?? http.defaults.headers['X-App']).toBe('web');
   });
 
   it('显式传入的鉴权 header 不会被 token 注入覆盖', async () => {
@@ -47,7 +45,7 @@ describe('createHttpClient / core', () => {
     let receivedAuthorization = '';
 
     queueCustomHandler(async (config) => {
-      receivedAuthorization = getHeader(config.headers, 'Authorization') ?? "";
+      receivedAuthorization = getHeader(config.headers, 'Authorization') ?? '';
       return { status: 200, data: { ok: true }, config };
     });
 
@@ -74,7 +72,7 @@ describe('createHttpClient / core', () => {
     let receivedAuthorization: unknown = 'unset';
 
     queueCustomHandler(async (config) => {
-      receivedAuthorization = getHeader(config.headers, 'Authorization') ?? "";
+      receivedAuthorization = getHeader(config.headers, 'Authorization') ?? '';
       return { status: 200, data: { ok: true }, config };
     });
 
@@ -101,7 +99,7 @@ describe('createHttpClient / core', () => {
     let receivedAuthorization: unknown;
 
     queueCustomHandler(async (config) => {
-      receivedAuthorization = getHeader(config.headers, 'Authorization') ?? "";
+      receivedAuthorization = getHeader(config.headers, 'Authorization') ?? '';
       return { status: 200, data: { ok: true }, config };
     });
 
@@ -110,7 +108,7 @@ describe('createHttpClient / core', () => {
     expect(response.data).toEqual({ ok: true });
     expect(getAccessToken).toHaveBeenCalledTimes(1);
     // 真实 axios 下“未注入”可能表现为 undefined，或被归一成空字符串
-    expect(receivedAuthorization === undefined || receivedAuthorization === "").toBe(true);
+    expect(receivedAuthorization === undefined || receivedAuthorization === '').toBe(true);
   });
 
   it('getAccessToken 返回 { token: null } 时不会注入 "Bearer null"', async () => {

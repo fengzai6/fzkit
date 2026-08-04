@@ -1,6 +1,6 @@
-import axios from "axios";
-import { describe, expect, it, vi } from "vitest";
-import { createHttpClient } from "../../src";
+import axios from 'axios';
+import { describe, expect, it, vi } from 'vitest';
+import { createHttpClient } from '../../src';
 import {
   createRefreshAccessToken,
   createTokenStore,
@@ -8,7 +8,7 @@ import {
   queueAxiosError,
   queueCustomHandler,
   queueResponse,
-} from "../test-utils/http-test-server";
+} from '../test-utils/http-test-server';
 
 describe('createHttpClient / auth-refresh', () => {
   it('并发 401 请求只刷新一次，并在重试时使用新 token', async () => {
@@ -148,7 +148,7 @@ describe('createHttpClient / auth-refresh', () => {
     let retriedAuthorization = '';
 
     queueCustomHandler(async (config) => {
-      retriedAuthorization = getHeader(config.headers, 'Authorization') ?? "";
+      retriedAuthorization = getHeader(config.headers, 'Authorization') ?? '';
       return { status: 200, data: { ok: true }, config };
     });
 
@@ -260,7 +260,7 @@ describe('createHttpClient / auth-refresh', () => {
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: sharedManager,
-      refreshScopeKey: "test-auth-scope",
+      refreshScopeKey: 'test-auth-scope',
       onAuthFailure,
     });
 
@@ -269,7 +269,7 @@ describe('createHttpClient / auth-refresh', () => {
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: sharedManager,
-      refreshScopeKey: "test-auth-scope",
+      refreshScopeKey: 'test-auth-scope',
       onAuthFailure,
     });
 
@@ -320,7 +320,7 @@ describe('createHttpClient / auth-refresh', () => {
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: sharedManager,
-      refreshScopeKey: "test-auth-scope",
+      refreshScopeKey: 'test-auth-scope',
     });
 
     const http2 = createHttpClient({
@@ -328,7 +328,7 @@ describe('createHttpClient / auth-refresh', () => {
       getAccessToken: tokenStore.getAccessToken,
       refreshAccessToken,
       refreshManager: sharedManager,
-      refreshScopeKey: "test-auth-scope",
+      refreshScopeKey: 'test-auth-scope',
     });
 
     queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
@@ -356,7 +356,6 @@ describe('createHttpClient / auth-refresh', () => {
     expect(tokenStore.setAccessToken).toHaveBeenCalledTimes(1);
   });
 
-
   it('显式 Authorization 命中 shouldRefreshByResponse：不 refresh、不注入 store token', async () => {
     const refreshAccessToken = vi.fn(async () => 'from-refresh');
     const onAuthFailure = vi.fn(async () => {});
@@ -379,7 +378,11 @@ describe('createHttpClient / auth-refresh', () => {
     });
     queueCustomHandler(async (config) => {
       seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
-      return { status: 200, data: { ok: true, auth: getHeader(config.headers, 'Authorization') }, config };
+      return {
+        status: 200,
+        data: { ok: true, auth: getHeader(config.headers, 'Authorization') },
+        config,
+      };
     });
 
     const response = await http.get('/partner', {
@@ -446,7 +449,11 @@ describe('createHttpClient / auth-refresh', () => {
     });
     queueCustomHandler(async (config) => {
       seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
-      return { status: 200, data: { ok: true, auth: getHeader(config.headers, 'Authorization') }, config };
+      return {
+        status: 200,
+        data: { ok: true, auth: getHeader(config.headers, 'Authorization') },
+        config,
+      };
     });
 
     const err = await http
@@ -457,7 +464,7 @@ describe('createHttpClient / auth-refresh', () => {
         () => {
           throw new Error('expected request to fail');
         },
-        (error) => error,
+        (error) => error
       );
 
     expect(err?.response?.status).toBe(401);
@@ -491,7 +498,7 @@ describe('createHttpClient / auth-refresh', () => {
         () => {
           throw new Error('expected request to fail');
         },
-        (error) => error,
+        (error) => error
       );
 
     expect(err?.response?.status).toBe(401);
@@ -513,7 +520,7 @@ describe('createHttpClient / auth-refresh', () => {
     await expect(
       http.get('/partner', {
         headers: { Authorization: 'Bearer third-party' },
-      }),
+      })
     ).rejects.toMatchObject({ response: { status: 401 } });
     expect(onAuthFailure).not.toHaveBeenCalled();
   });
@@ -544,7 +551,11 @@ describe('createHttpClient / auth-refresh', () => {
     });
     queueCustomHandler(async (config) => {
       seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
-      return { status: 200, data: { ok: true, auth: getHeader(config.headers, 'Authorization') }, config };
+      return {
+        status: 200,
+        data: { ok: true, auth: getHeader(config.headers, 'Authorization') },
+        config,
+      };
     });
 
     const response = await http.get('/profile');
@@ -576,7 +587,11 @@ describe('createHttpClient / auth-refresh', () => {
     });
     queueCustomHandler(async (config) => {
       seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
-      return { status: 200, data: { ok: true, auth: getHeader(config.headers, 'Authorization') }, config };
+      return {
+        status: 200,
+        data: { ok: true, auth: getHeader(config.headers, 'Authorization') },
+        config,
+      };
     });
 
     const response = await http.get('/profile');
@@ -585,5 +600,4 @@ describe('createHttpClient / auth-refresh', () => {
     expect(seenAuth).toEqual(['', 'Bearer refreshed-access']);
     expect(response.data).toEqual({ ok: true, auth: 'Bearer refreshed-access' });
   });
-
 });

@@ -1,75 +1,79 @@
-import { describe, expect, it, vi } from "vitest";
-import { createSessionRecovery } from "../../src/http-client/create-session-recovery";
-import {
-  TokenRefreshManager,
-} from "../../src/http-client/token-refresh-manager";
+import { describe, expect, it, vi } from 'vitest';
+import { createSessionRecovery } from '../../src/http-client/create-session-recovery';
+import { TokenRefreshManager } from '../../src/http-client/token-refresh-manager';
 
-const createRecovery = (options: {
-  getAccessToken?: () => Promise<string | null>;
-  refreshAccessToken?: () => Promise<string | null>;
-  refreshManager?: TokenRefreshManager;
-  refreshOwner?: symbol;
-  isRefreshFailure?: (error: unknown) => boolean;
-  rejectRefreshAuthFailure?: () => Promise<never>;
-  rejectRefreshError?: (error: Error) => Promise<never>;
-} = {}) =>
+const createRecovery = (
+  options: {
+    getAccessToken?: () => Promise<string | null>;
+    refreshAccessToken?: () => Promise<string | null>;
+    refreshManager?: TokenRefreshManager;
+    refreshOwner?: symbol;
+    isRefreshFailure?: (error: unknown) => boolean;
+    rejectRefreshAuthFailure?: () => Promise<never>;
+    rejectRefreshError?: (error: Error) => Promise<never>;
+  } = {}
+) =>
   createSessionRecovery({
-    getAccessToken: options.getAccessToken ?? (async () => "latest-token"),
-    refreshAccessToken: options.refreshAccessToken ?? (async () => "refreshed-token"),
+    getAccessToken: options.getAccessToken ?? (async () => 'latest-token'),
+    refreshAccessToken: options.refreshAccessToken ?? (async () => 'refreshed-token'),
     refreshManager: options.refreshManager ?? new TokenRefreshManager(15_000),
-    refreshOwner: options.refreshOwner ?? Symbol("test-owner"),
+    refreshOwner: options.refreshOwner ?? Symbol('test-owner'),
     isRefreshFailure: options.isRefreshFailure ?? (() => false),
     rejectRefreshAuthFailure:
       options.rejectRefreshAuthFailure ??
-      (async () => { throw new Error("refresh auth failure"); }),
+      (async () => {
+        throw new Error('refresh auth failure');
+      }),
     rejectRefreshError:
       options.rejectRefreshError ??
-      (async (error) => { throw error; }),
+      (async (error) => {
+        throw error;
+      }),
   });
 
-describe("createSessionRecovery", () => {
-  it("请求使用的 token 落后于 store 时，先用最新 token 重试而不刷新", async () => {
-    const refreshAccessToken = vi.fn(async () => "refreshed-token");
+describe('createSessionRecovery', () => {
+  it('请求使用的 token 落后于 store 时，先用最新 token 重试而不刷新', async () => {
+    const refreshAccessToken = vi.fn(async () => 'refreshed-token');
     const recovery = createRecovery({
-      getAccessToken: async () => "latest-token",
+      getAccessToken: async () => 'latest-token',
       refreshAccessToken,
     });
 
     await expect(
       recovery.recoverUnauthorized({
-        usedToken: "stale-token",
+        usedToken: 'stale-token',
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
     ).resolves.toEqual({
-      type: "retry",
-      token: "latest-token",
+      type: 'retry',
+      token: 'latest-token',
       retriedWithStoreToken: true,
       retriedAfterRefresh: false,
     });
     expect(refreshAccessToken).not.toHaveBeenCalled();
   });
 
-  it("已经用 refresh 后 token 重放过的请求不再进入恢复流程", async () => {
-    const refreshAccessToken = vi.fn(async () => "refreshed-token");
+  it('已经用 refresh 后 token 重放过的请求不再进入恢复流程', async () => {
+    const refreshAccessToken = vi.fn(async () => 'refreshed-token');
     const recovery = createRecovery({
-      getAccessToken: async () => "latest-token",
+      getAccessToken: async () => 'latest-token',
       refreshAccessToken,
     });
 
     await expect(
       recovery.recoverUnauthorized({
-        usedToken: "latest-token",
+        usedToken: 'latest-token',
         retriedWithStoreToken: true,
         retriedAfterRefresh: true,
       })
-    ).resolves.toEqual({ type: "reject" });
+    ).resolves.toEqual({ type: 'reject' });
     expect(refreshAccessToken).not.toHaveBeenCalled();
   });
 
-  it("冷却期内 store 没有 token 时返回 login-expired", async () => {
+  it('冷却期内 store 没有 token 时返回 login-expired', async () => {
     const manager = new TokenRefreshManager(15_000);
-    await manager.runRefresh(async () => "last-refresh-token");
+    await manager.runRefresh(async () => 'last-refresh-token');
     const recovery = createRecovery({
       getAccessToken: async () => null,
       refreshManager: manager,
@@ -77,56 +81,56 @@ describe("createSessionRecovery", () => {
 
     await expect(
       recovery.recoverUnauthorized({
-        usedToken: "old-token",
+        usedToken: 'old-token',
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
-    ).resolves.toEqual({ type: "login-expired" });
+    ).resolves.toEqual({ type: 'login-expired' });
   });
 
-  it("冷却期内 store 仍是旧 token 时拒绝重试", async () => {
+  it('冷却期内 store 仍是旧 token 时拒绝重试', async () => {
     const manager = new TokenRefreshManager(15_000);
-    await manager.runRefresh(async () => "new-token");
+    await manager.runRefresh(async () => 'new-token');
     const recovery = createRecovery({
-      getAccessToken: async () => "old-token",
+      getAccessToken: async () => 'old-token',
       refreshManager: manager,
     });
 
     await expect(
       recovery.recoverUnauthorized({
-        usedToken: "old-token",
+        usedToken: 'old-token',
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
-    ).resolves.toEqual({ type: "reject" });
+    ).resolves.toEqual({ type: 'reject' });
   });
 
-  it("冷却期内正在使用最新刷新 token 时继续重试", async () => {
+  it('冷却期内正在使用最新刷新 token 时继续重试', async () => {
     const manager = new TokenRefreshManager(15_000);
-    await manager.runRefresh(async () => "new-token");
+    await manager.runRefresh(async () => 'new-token');
     const recovery = createRecovery({
-      getAccessToken: async () => "new-token",
+      getAccessToken: async () => 'new-token',
       refreshManager: manager,
     });
 
     await expect(
       recovery.recoverUnauthorized({
-        usedToken: "new-token",
+        usedToken: 'new-token',
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
     ).resolves.toEqual({
-      type: "retry",
-      token: "new-token",
+      type: 'retry',
+      token: 'new-token',
       retriedWithStoreToken: false,
       retriedAfterRefresh: true,
     });
   });
 
-  it("加入其他 client 的刷新后从共享 store 读取新 token", async () => {
+  it('加入其他 client 的刷新后从共享 store 读取新 token', async () => {
     const manager = new TokenRefreshManager(0);
-    const owner = Symbol("leader");
-    let accessToken = "old-token";
+    const owner = Symbol('leader');
+    let accessToken = 'old-token';
     let releaseRefresh: () => void;
     const refreshStarted = new Promise<void>((resolve) => {
       releaseRefresh = resolve;
@@ -135,7 +139,7 @@ describe("createSessionRecovery", () => {
       getAccessToken: async () => accessToken,
       refreshAccessToken: async () => {
         await refreshStarted;
-        accessToken = "new-token";
+        accessToken = 'new-token';
         return accessToken;
       },
       refreshManager: manager,
@@ -144,7 +148,7 @@ describe("createSessionRecovery", () => {
     const waiter = createRecovery({
       getAccessToken: async () => accessToken,
       refreshManager: manager,
-      refreshOwner: Symbol("waiter"),
+      refreshOwner: Symbol('waiter'),
     });
 
     const leaderRefresh = leader.refresh();
@@ -152,7 +156,7 @@ describe("createSessionRecovery", () => {
       expect(manager.isRefreshing()).toBe(true);
     });
     const waiterRecovery = waiter.recoverUnauthorized({
-      usedToken: "old-token",
+      usedToken: 'old-token',
       retriedWithStoreToken: false,
       retriedAfterRefresh: false,
     });
@@ -161,52 +165,56 @@ describe("createSessionRecovery", () => {
     await leaderRefresh;
 
     await expect(waiterRecovery).resolves.toEqual({
-      type: "retry",
-      token: "new-token",
+      type: 'retry',
+      token: 'new-token',
       retriedWithStoreToken: false,
       retriedAfterRefresh: true,
     });
   });
 
-  it("自身刷新成功后返回新 token 重试", async () => {
+  it('自身刷新成功后返回新 token 重试', async () => {
     const recovery = createRecovery({
-      getAccessToken: async () => "old-token",
-      refreshAccessToken: async () => "new-token",
+      getAccessToken: async () => 'old-token',
+      refreshAccessToken: async () => 'new-token',
     });
 
     await expect(
       recovery.recoverUnauthorized({
-        usedToken: "old-token",
+        usedToken: 'old-token',
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
     ).resolves.toEqual({
-      type: "retry",
-      token: "new-token",
+      type: 'retry',
+      token: 'new-token',
       retriedWithStoreToken: false,
       retriedAfterRefresh: true,
     });
   });
 
-  it("刷新返回空 token 时返回 auth-failure", async () => {
+  it('刷新返回空 token 时返回 auth-failure', async () => {
     const recovery = createRecovery({
-      getAccessToken: async () => "old-token",
-      refreshAccessToken: async () => "",
+      getAccessToken: async () => 'old-token',
+      refreshAccessToken: async () => '',
     });
 
     await expect(
       recovery.recoverUnauthorized({
-        usedToken: "old-token",
+        usedToken: 'old-token',
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
-    ).resolves.toMatchObject({ type: "auth-failure", handled: true, error: { message: "refresh auth failure" } });
+    ).resolves.toMatchObject({
+      type: 'auth-failure',
+      handled: true,
+      error: { message: 'refresh auth failure' },
+    });
   });
 
-  it("刷新错误按 isRefreshFailure 返回 auth-failure 或 transient-failure", async () => {
-    const authError = new Error("refresh unauthorized");
+  it('刷新错误按 isRefreshFailure 返回 auth-failure 或 transient-failure', async () => {
+    const authError = new Error('refresh unauthorized');
     const recovery = createRecovery({
-      getAccessToken: async () => "old-token",
+      getAccessToken: async () => 'old-token',
       refreshAccessToken: async () => {
         throw authError;
       },
@@ -215,19 +223,19 @@ describe("createSessionRecovery", () => {
 
     await expect(
       recovery.recoverUnauthorized({
-        usedToken: "old-token",
+        usedToken: 'old-token',
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
     ).resolves.toMatchObject({
-      type: "auth-failure",
-      error: { message: "refresh auth failure" },
+      type: 'auth-failure',
+      error: { message: 'refresh auth failure' },
       handled: true,
     });
 
-    const networkError = new Error("network down");
+    const networkError = new Error('network down');
     const networkRecovery = createRecovery({
-      getAccessToken: async () => "old-token",
+      getAccessToken: async () => 'old-token',
       refreshAccessToken: async () => {
         throw networkError;
       },
@@ -235,12 +243,12 @@ describe("createSessionRecovery", () => {
 
     await expect(
       networkRecovery.recoverUnauthorized({
-        usedToken: "old-token",
+        usedToken: 'old-token',
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
     ).resolves.toMatchObject({
-      type: "transient-failure",
+      type: 'transient-failure',
       error: { message: networkError.message },
       handled: true,
     });

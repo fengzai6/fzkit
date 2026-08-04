@@ -23,7 +23,7 @@ export type SessionRecoveryResult =
   | { type: typeof SESSION_RECOVERY_RESULT.transientFailure; error: Error; handled: boolean };
 
 type RefreshResult =
-  | { type: "success"; result: AccessTokenResult | typeof REFRESH_SKIPPED }
+  | { type: 'success'; result: AccessTokenResult | typeof REFRESH_SKIPPED }
   | { type: typeof SESSION_RECOVERY_RESULT.authFailure; error?: Error; owner: symbol }
   | { type: typeof SESSION_RECOVERY_RESULT.transientFailure; error: Error; owner: symbol };
 
@@ -77,13 +77,21 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
         try {
           await rejectRefreshAuthFailure();
         } catch (handledError) {
-          throw { type: SESSION_RECOVERY_RESULT.authFailure, error: normalizeError(handledError), owner: refreshOwner };
+          throw {
+            type: SESSION_RECOVERY_RESULT.authFailure,
+            error: normalizeError(handledError),
+            owner: refreshOwner,
+          };
         }
       }
       try {
         await rejectRefreshError(normalizeError(error));
       } catch (handledError) {
-        throw { type: SESSION_RECOVERY_RESULT.transientFailure, error: normalizeError(handledError), owner: refreshOwner };
+        throw {
+          type: SESSION_RECOVERY_RESULT.transientFailure,
+          error: normalizeError(handledError),
+          owner: refreshOwner,
+        };
       }
     }
 
@@ -91,7 +99,11 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
       try {
         await rejectRefreshAuthFailure();
       } catch (handledError) {
-        throw { type: SESSION_RECOVERY_RESULT.authFailure, error: normalizeError(handledError), owner: refreshOwner };
+        throw {
+          type: SESSION_RECOVERY_RESULT.authFailure,
+          error: normalizeError(handledError),
+          owner: refreshOwner,
+        };
       }
     }
 
@@ -107,14 +119,11 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
       };
     }
 
-    const sharedRefreshPromise = refreshManager.runRefresh(
-      () => runOwnRefreshTask(),
-      refreshOwner
-    );
+    const sharedRefreshPromise = refreshManager.runRefresh(() => runOwnRefreshTask(), refreshOwner);
     void sharedRefreshPromise.catch(() => {});
 
     try {
-      return { type: "success", result: await sharedRefreshPromise };
+      return { type: 'success', result: await sharedRefreshPromise };
     } catch (error) {
       const recoveryError = error as Partial<RefreshResult>;
       if (
@@ -160,7 +169,7 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
       refreshManager.isRefreshing() && refreshManager.getRefreshingOwner() !== refreshOwner;
     const refreshOutcome = await refresh();
 
-    if (refreshOutcome.type !== "success") {
+    if (refreshOutcome.type !== 'success') {
       if (refreshOutcome.type === SESSION_RECOVERY_RESULT.authFailure) {
         return {
           type: SESSION_RECOVERY_RESULT.authFailure,

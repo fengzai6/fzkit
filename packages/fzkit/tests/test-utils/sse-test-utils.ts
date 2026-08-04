@@ -1,4 +1,4 @@
-import { vi } from "vitest";
+import { vi } from 'vitest';
 
 export const createSseResponse = (chunks: string[], init: ResponseInit = {}): Response => {
   const encoder = new TextEncoder();
@@ -11,7 +11,7 @@ export const createSseResponse = (chunks: string[], init: ResponseInit = {}): Re
 
   return new Response(stream, {
     status: 200,
-    headers: { "content-type": "text/event-stream" },
+    headers: { 'content-type': 'text/event-stream' },
     ...init,
   });
 };
@@ -20,7 +20,7 @@ export const createFetchSequence = (results: Array<Response | Error>) => {
   return vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
     const result = results.shift();
     if (!result) {
-      throw new Error("Unexpected fetch call");
+      throw new Error('Unexpected fetch call');
     }
     if (result instanceof Error) {
       throw result;
