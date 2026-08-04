@@ -76,5 +76,8 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "dependencies": {
+    "eventsource-parser": "^3.0.0"
   }
 }
