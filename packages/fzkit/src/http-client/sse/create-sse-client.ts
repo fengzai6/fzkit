@@ -37,11 +37,14 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     const fetchImplementation = options.fetch ?? dependencies.fetch ?? globalThis.fetch;
     const reconnect = options.reconnect !== false;
     const method = options.method ?? 'GET';
+
     assertReplayableBody(options.body, reconnect);
+
     let closed = false;
     let closeCalled = false;
     let activeController: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+
     let lastEventId: string | undefined;
     let retries = 0;
     let usedToken = '';
@@ -49,7 +52,9 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     let retriedAfterRefresh = false;
     let explicitAuthorization = false;
     let skipRefresh = false;
+
     const onUnauthorized = dependencies.createUnauthorizedHandler?.();
+
     const close = (
       reason: 'manual' | 'signal' | 'error' | 'reconnect-disabled' | 'max-retries'
     ) => {
@@ -62,7 +67,9 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         void options.onClose?.(reason);
       } catch {}
     };
+
     const abortSubscription = () => close('signal');
+
     const reportError = (error: unknown, status?: number) => {
       const sseError = createSseError(error instanceof Error ? error.message : String(error), {
         cause: error,
@@ -73,6 +80,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         if (result && typeof result.then === 'function') void result.catch(() => {});
       } catch {}
     };
+
     const schedule = () => {
       if (closed) return;
       if (!reconnect) return close('reconnect-disabled');
@@ -81,9 +89,11 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       const delay = getReconnectDelay(retries++);
       timer = (dependencies.setTimeout ?? setTimeout)(() => void connect(), delay);
     };
+
     const connect = async (): Promise<void> => {
       if (closed) return;
       activeController = new AbortController();
+
       try {
         const prepared = dependencies.prepareHeaders
           ? await dependencies.prepareHeaders(options, url, lastEventId)
@@ -95,11 +105,13 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         const headers = prepared.headers;
         explicitAuthorization = prepared.explicitAuthorization;
         skipRefresh = prepared.skipRefresh;
+
         if (!dependencies.prepareHeaders) {
           new Headers(options.headers).forEach((value, name) => headers.set(name, value));
           if (!headers.has('Accept')) headers.set('Accept', 'text/event-stream');
           if (lastEventId !== undefined) headers.set('Last-Event-ID', lastEventId);
         }
+
         const baseURL =
           typeof dependencies.baseURL === 'function'
             ? dependencies.baseURL()
@@ -118,7 +130,9 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           integrity: options.integrity,
           keepalive: options.keepalive,
         });
+
         usedToken = dependencies.getUsedToken?.(headers) ?? usedToken;
+
         if (response.status === 401 && onUnauthorized) {
           const decision = await onUnauthorized({
             url,
@@ -136,6 +150,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           if (decision === 'transient') return schedule();
           return close('error');
         }
+
         if (!response.ok) {
           reportError(
             new Error(`SSE request failed with status ${response.status}`),
@@ -143,6 +158,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           );
           return response.status === 429 || response.status >= 500 ? schedule() : close('error');
         }
+
         if (
           !response.headers.get('content-type')?.includes('text/event-stream') ||
           !response.body
@@ -150,6 +166,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           reportError(new Error('Expected text/event-stream response'));
           return close('error');
         }
+
         try {
           const result = options.onOpen?.(response);
           if (result && typeof result.then === 'function') void result.catch(() => {});
@@ -157,6 +174,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           reportError(error);
           return close('error');
         }
+
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let fatal: unknown;
@@ -179,29 +197,33 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
             fatal = error;
           },
         });
+
         while (!closed && !fatal) {
           const { done, value } = await reader.read();
           if (done) break;
           parser.feed(decoder.decode(value, { stream: true }));
         }
+
         if (fatal) {
           reportError(fatal);
           return close('error');
         }
+
         if (!closed) schedule();
       } catch (error) {
         if (!closed && !(error instanceof DOMException && error.name === 'AbortError')) {
           reportError(error);
           schedule();
         }
-      } finally {
       }
     };
+
     if (options.signal?.aborted) close('signal');
     else {
       options.signal?.addEventListener('abort', abortSubscription, { once: true });
       void connect();
     }
+
     return { close: () => close('manual') };
   };
 };
