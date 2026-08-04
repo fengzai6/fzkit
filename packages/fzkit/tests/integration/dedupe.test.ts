@@ -1,6 +1,6 @@
-import axios from "axios";
-import { describe, expect, it, vi } from "vitest";
-import { createHttpClient } from "../../src";
+import axios from 'axios';
+import { describe, expect, it, vi } from 'vitest';
+import { createHttpClient } from '../../src';
 import {
   createRefreshAccessToken,
   createTokenStore,
@@ -8,7 +8,7 @@ import {
   queueAxiosError,
   queueCustomHandler,
   queueResponse,
-} from "../test-utils/http-test-server";
+} from '../test-utils/http-test-server';
 
 describe('createHttpClient / dedupe', () => {
   describe('dedupePolicy', () => {
@@ -1230,11 +1230,9 @@ describe('createHttpClient / dedupe', () => {
             reject(new axios.CanceledError('canceled'));
             return;
           }
-          signal?.addEventListener?.(
-            'abort',
-            () => reject(new axios.CanceledError('canceled')),
-            { once: true }
-          );
+          signal?.addEventListener?.('abort', () => reject(new axios.CanceledError('canceled')), {
+            once: true,
+          });
         });
         return { status: 200, data: { ok: true, attempt: requestCount }, config };
       });
@@ -1719,7 +1717,6 @@ describe('createHttpClient / dedupe', () => {
       // 给微任务/取消监听一个机会暴露 unhandled rejection
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-
   });
 
   describe('dedupe 鉴权身份隔离', () => {
@@ -1765,7 +1762,7 @@ describe('createHttpClient / dedupe', () => {
 
       expect(auths.sort()).toEqual(['Bearer token-a', 'Bearer token-b'].sort());
       expect([first.data.auth, second.data.auth].sort()).toEqual(
-        ['Bearer token-a', 'Bearer token-b'].sort(),
+        ['Bearer token-a', 'Bearer token-b'].sort()
       );
     });
 
@@ -1804,7 +1801,7 @@ describe('createHttpClient / dedupe', () => {
 
       expect(auths.sort()).toEqual(['Bearer explicit-token', 'Bearer store-token'].sort());
       expect([first.data.auth, second.data.auth].sort()).toEqual(
-        ['Bearer explicit-token', 'Bearer store-token'].sort(),
+        ['Bearer explicit-token', 'Bearer store-token'].sort()
       );
     });
 
@@ -1845,5 +1842,4 @@ describe('createHttpClient / dedupe', () => {
       expect([first.data.auth, second.data.auth].sort()).toEqual(['', 'Bearer store-token'].sort());
     });
   });
-
 });

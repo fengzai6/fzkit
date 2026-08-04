@@ -3,8 +3,8 @@
  *
  * @internal
  */
-import type { AccessTokenResult } from "../types/token";
-import { DEDUPE_AUTH_FINGERPRINT } from "../constants";
+import type { AccessTokenResult } from '../types/token';
+import { DEDUPE_AUTH_FINGERPRINT } from '../constants';
 
 /**
  * 格式化 token（添加前缀）。
@@ -16,8 +16,8 @@ export const formatAccessToken = (prefix: string, token: string) => {
 
 const toSafeTokenString = (value: unknown): string => {
   // 只接受 string；其它脏类型安全降级为空串，避免 `.trim is not a function`
-  if (typeof value !== "string") {
-    return "";
+  if (typeof value !== 'string') {
+    return '';
   }
   return value.trim();
 };
@@ -26,12 +26,12 @@ const toSafeTokenString = (value: unknown): string => {
  * 标准化 token 结果，提取 token 和 expiresAt。
  */
 export const normalizeTokenResult = (result: AccessTokenResult) => {
-  if (result == null || typeof result === "string") {
+  if (result == null || typeof result === 'string') {
     return { token: toSafeTokenString(result), expiresAt: null };
   }
 
-  if (typeof result !== "object") {
-    return { token: "", expiresAt: null };
+  if (typeof result !== 'object') {
+    return { token: '', expiresAt: null };
   }
 
   // 对象形态 token 也可能是 null/undefined/脏类型，统一归一为空串，避免注入 "Bearer null"
@@ -40,18 +40,18 @@ export const normalizeTokenResult = (result: AccessTokenResult) => {
   // 验证 expiresAt 是否为有效的时间值；只接受 Date / string / finite number
   const expiresAtValue = (result as { expiresAt?: unknown }).expiresAt;
 
-  if (expiresAtValue == null || expiresAtValue === "" || expiresAtValue === 0) {
+  if (expiresAtValue == null || expiresAtValue === '' || expiresAtValue === 0) {
     return { token, expiresAt: null };
   }
 
   let expiresAtDate: Date | null = null;
   if (expiresAtValue instanceof Date) {
     expiresAtDate = expiresAtValue;
-  } else if (typeof expiresAtValue === "number") {
+  } else if (typeof expiresAtValue === 'number') {
     if (Number.isFinite(expiresAtValue)) {
       expiresAtDate = new Date(expiresAtValue);
     }
-  } else if (typeof expiresAtValue === "string") {
+  } else if (typeof expiresAtValue === 'string') {
     expiresAtDate = new Date(expiresAtValue);
   }
 
@@ -68,10 +68,7 @@ export const normalizeTokenResult = (result: AccessTokenResult) => {
 /**
  * 判断 token 是否即将过期。
  */
-export const isTokenExpiringSoon = (
-  expiresAt: Date,
-  refreshBufferMs: number,
-): boolean => {
+export const isTokenExpiringSoon = (expiresAt: Date, refreshBufferMs: number): boolean => {
   return Date.now() >= expiresAt.getTime() - refreshBufferMs;
 };
 
@@ -80,12 +77,10 @@ export const isTokenExpiringSoon = (
  * 兼容 `Bearer <token>`、`Bearer<token>`、以及无前缀裸 token。
  */
 export const extractBareAccessToken = (headerValue: unknown, prefix: string): string => {
-  const raw = Array.isArray(headerValue)
-    ? String(headerValue[0] ?? "")
-    : String(headerValue ?? "");
+  const raw = Array.isArray(headerValue) ? String(headerValue[0] ?? '') : String(headerValue ?? '');
   const trimmed = raw.trim();
   if (!trimmed) {
-    return "";
+    return '';
   }
 
   const normalizedPrefix = prefix.trim();
@@ -106,14 +101,13 @@ export const extractBareAccessToken = (headerValue: unknown, prefix: string): st
   return trimmed;
 };
 
-
 /**
  * 剔除 headersProvider 中的鉴权 header（大小写不敏感）。
  * 鉴权 header 只允许来自请求级 headers / getAccessToken / refresh 写回。
  */
 export const sanitizeProviderHeaders = (
   headers: Record<string, string> | undefined,
-  accessTokenHeaderName: string,
+  accessTokenHeaderName: string
 ): Record<string, string> | undefined => {
   if (headers == null) {
     return undefined;
@@ -121,7 +115,7 @@ export const sanitizeProviderHeaders = (
 
   const blocked = accessTokenHeaderName.toLowerCase();
   return Object.fromEntries(
-    Object.entries(headers).filter(([key]) => key.toLowerCase() !== blocked),
+    Object.entries(headers).filter(([key]) => key.toLowerCase() !== blocked)
   );
 };
 
@@ -138,13 +132,13 @@ export interface ExplicitAuthIntent {
  */
 export const resolveExplicitAuthIntent = (
   headerValue: unknown,
-  prefix: string,
+  prefix: string
 ): ExplicitAuthIntent => {
   if (headerValue == null) {
     return {
       isExplicit: false,
       isEmpty: false,
-      bareToken: "",
+      bareToken: '',
     };
   }
 
@@ -159,10 +153,7 @@ export const resolveExplicitAuthIntent = (
 /**
  * 生成 dedupe 默认 key 使用的鉴权指纹。
  */
-export const resolveAuthFingerprint = (
-  headerValue: unknown,
-  prefix: string,
-): string => {
+export const resolveAuthFingerprint = (headerValue: unknown, prefix: string): string => {
   if (headerValue == null) {
     return DEDUPE_AUTH_FINGERPRINT.none;
   }

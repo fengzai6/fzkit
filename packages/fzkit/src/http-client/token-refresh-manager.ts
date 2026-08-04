@@ -1,15 +1,15 @@
-import { DEFAULT_COOLDOWN_MS } from "./constants";
-import type { AccessTokenResult } from "./types/token";
+import { DEFAULT_COOLDOWN_MS } from './constants';
+import type { AccessTokenResult } from './types/token';
 
 /** @internal 冷却期内跳过刷新时的哨兵值，不对业务侧开放。 */
-export const REFRESH_SKIPPED = Symbol("REFRESH_SKIPPED");
+export const REFRESH_SKIPPED = Symbol('REFRESH_SKIPPED');
 
 const normalizeCooldownMs = (cooldownMs: number | undefined): number => {
   if (cooldownMs === undefined) {
     return DEFAULT_COOLDOWN_MS;
   }
   // NaN / Infinity / 负数静默归一默认，避免永久 skip 或冷却失效
-  if (typeof cooldownMs !== "number" || !Number.isFinite(cooldownMs) || cooldownMs < 0) {
+  if (typeof cooldownMs !== 'number' || !Number.isFinite(cooldownMs) || cooldownMs < 0) {
     return DEFAULT_COOLDOWN_MS;
   }
   return cooldownMs;
@@ -36,7 +36,7 @@ export class TokenRefreshManager {
 
     if (this.refreshScopeKey !== refreshScopeKey) {
       throw new Error(
-        "TokenRefreshManager cannot be shared across different refreshScopeKey values",
+        'TokenRefreshManager cannot be shared across different refreshScopeKey values'
       );
     }
   }
@@ -59,13 +59,10 @@ export class TokenRefreshManager {
   /** @internal 供 createHttpClient 内部调用。 */
   async runRefresh(
     task: () => Promise<AccessTokenResult>,
-    owner?: symbol,
+    owner?: symbol
   ): Promise<AccessTokenResult | typeof REFRESH_SKIPPED> {
     // 冷却期内跳过刷新
-    if (
-      this.lastRefreshTime !== null &&
-      Date.now() - this.lastRefreshTime < this.cooldownMs
-    ) {
+    if (this.lastRefreshTime !== null && Date.now() - this.lastRefreshTime < this.cooldownMs) {
       return REFRESH_SKIPPED;
     }
 

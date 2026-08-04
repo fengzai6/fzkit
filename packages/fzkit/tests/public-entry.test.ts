@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
-import * as rootEntry from "../src";
-import * as httpClientEntry from "../src/http-client";
+import { describe, expect, it } from 'vitest';
+import * as rootEntry from '../src';
+import * as httpClientEntry from '../src/http-client';
 import type {
   AccessTokenDetail,
   AccessTokenResult,
@@ -11,7 +11,7 @@ import type {
   HttpClientOptions,
   RequestDedupePolicy,
   RetryPolicy,
-} from "../src/http-client";
+} from '../src/http-client';
 
 type PublicHttpClientTypes = [
   AccessTokenDetail,
@@ -25,22 +25,19 @@ type PublicHttpClientTypes = [
   RetryPolicy,
 ];
 
-const ROOT_RUNTIME_EXPORTS = ["createHttpClient"];
-const HTTP_CLIENT_RUNTIME_EXPORTS = [
-  "TokenRefreshManager",
-  "createHttpClient",
-];
+const ROOT_RUNTIME_EXPORTS = ['createHttpClient'];
+const HTTP_CLIENT_RUNTIME_EXPORTS = ['TokenRefreshManager', 'createHttpClient'];
 
-describe("public entries", () => {
-  it("根入口只公开 createHttpClient", () => {
+describe('public entries', () => {
+  it('根入口只公开 createHttpClient', () => {
     expect(Object.keys(rootEntry).sort()).toEqual(ROOT_RUNTIME_EXPORTS);
   });
 
-  it("http-client 子路径公开完整运行时 API", () => {
+  it('http-client 子路径公开完整运行时 API', () => {
     expect(Object.keys(httpClientEntry).sort()).toEqual(HTTP_CLIENT_RUNTIME_EXPORTS);
   });
 
-  it("http-client 子路径保留公开类型", () => {
+  it('http-client 子路径保留公开类型', () => {
     const contract: PublicHttpClientTypes | undefined = undefined;
     expect(contract).toBeUndefined();
   });

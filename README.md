@@ -4,8 +4,8 @@
 
 ## Packages
 
-| Package | Description | Status |
-| --- | --- | --- |
+| Package                     | Description                                                                        | Status            |
+| --------------------------- | ---------------------------------------------------------------------------------- | ----------------- |
 | [`fzkit`](./packages/fzkit) | TypeScript utilities; currently includes HTTP client auth refresh / retry / dedupe | preparing release |
 
 ## Development

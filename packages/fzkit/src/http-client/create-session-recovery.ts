@@ -85,10 +85,7 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
       throw new Error(DEFAULT_MESSAGES.refreshDisabled);
     }
 
-    const sharedRefreshPromise = refreshManager.runRefresh(
-      () => runOwnRefreshTask(),
-      refreshOwner
-    );
+    const sharedRefreshPromise = refreshManager.runRefresh(() => runOwnRefreshTask(), refreshOwner);
     void sharedRefreshPromise.catch(() => {});
 
     try {

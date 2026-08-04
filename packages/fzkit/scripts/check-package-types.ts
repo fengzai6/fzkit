@@ -1,4 +1,4 @@
-import { createHttpClient } from "fzkit";
+import { createHttpClient } from 'fzkit';
 import {
   TokenRefreshManager,
   type AccessTokenDetail,
@@ -10,7 +10,7 @@ import {
   type HttpClientOptions,
   type RequestDedupePolicy,
   type RetryPolicy,
-} from "fzkit/http-client";
+} from 'fzkit/http-client';
 
 type PublicHttpClientTypes = [
   AccessTokenDetail,

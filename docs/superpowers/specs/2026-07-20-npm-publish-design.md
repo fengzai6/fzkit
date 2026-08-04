@@ -34,7 +34,7 @@ fzkit/
 根入口只提供最常用能力：
 
 ```ts
-import { createHttpClient } from "fzkit";
+import { createHttpClient } from 'fzkit';
 ```
 
 HTTP Client 子路径提供完整公开 API：
@@ -45,7 +45,7 @@ import {
   TokenRefreshManager,
   type HttpClientOptions,
   type RetryPolicy,
-} from "fzkit/http-client";
+} from 'fzkit/http-client';
 ```
 
 `fzkit/http-client` 保留当前 `src/index.ts` 已确认的全部公开导出。内部 manager、adapter、常量和工具函数不新增公开入口。

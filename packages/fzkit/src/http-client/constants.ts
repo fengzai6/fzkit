@@ -5,26 +5,26 @@
  */
 /** Default error messages */
 export const DEFAULT_MESSAGES = {
-  refreshTokenExpired: "Refresh token is invalid or expired",
-  loginExpired: "Login session has expired",
-  refreshDisabled: "Refresh token flow is not enabled",
+  refreshTokenExpired: 'Refresh token is invalid or expired',
+  loginExpired: 'Login session has expired',
+  refreshDisabled: 'Refresh token flow is not enabled',
 } as const;
 
 /** Default auth header settings */
 export const DEFAULT_AUTH_HEADER = {
-  name: "Authorization",
-  prefix: "Bearer",
+  name: 'Authorization',
+  prefix: 'Bearer',
 } as const;
 
 export const SESSION_RECOVERY_RESULT = {
-  retry: "retry",
-  reject: "reject",
-  loginExpired: "login-expired",
+  retry: 'retry',
+  reject: 'reject',
+  loginExpired: 'login-expired',
 } as const;
 
 export const DEDUPE_AUTH_FINGERPRINT = {
-  none: "__none__",
-  empty: "__empty__",
+  none: '__none__',
+  empty: '__empty__',
 } as const;
 
 /** Default proactive refresh buffer (ms) */

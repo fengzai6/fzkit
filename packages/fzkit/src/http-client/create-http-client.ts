@@ -1,10 +1,6 @@
 import type { AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
-import {
-  DEFAULT_MESSAGES,
-  DEFAULT_REQUEST_TIMEOUT_MS,
-  SESSION_RECOVERY_RESULT,
-} from './constants';
+import { DEFAULT_MESSAGES, DEFAULT_REQUEST_TIMEOUT_MS, SESSION_RECOVERY_RESULT } from './constants';
 import { createDedupeAdapter } from './create-dedupe-adapter';
 import { createSessionRecovery } from './create-session-recovery';
 import { DedupeManager } from './dedupe-manager';
@@ -205,10 +201,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     const accessTokenPrefix = resolvedOptions.accessTokenPrefix;
 
     // headersProvider 不得提供鉴权 header：大小写不敏感剔除后，再快照供 dedupe key 使用
-    const sanitizedProviderHeaders = sanitizeProviderHeaders(
-      runtimeHeaders,
-      accessTokenHeaderName
-    );
+    const sanitizedProviderHeaders = sanitizeProviderHeaders(runtimeHeaders, accessTokenHeaderName);
     config.__dedupeProviderHeaders = sanitizedProviderHeaders
       ? { ...sanitizedProviderHeaders }
       : headersProvider
@@ -270,10 +263,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
           }
         }
 
-        headers.set(
-          accessTokenHeaderName,
-          formatAccessToken(accessTokenPrefix, token)
-        );
+        headers.set(accessTokenHeaderName, formatAccessToken(accessTokenPrefix, token));
         config.__accessTokenUsed = token;
         config.__tokenInjected = true;
       }
@@ -287,10 +277,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       // 恢复写回路径：记录当前实际 token 指纹
       const currentAuthorization = headers.get(accessTokenHeaderName);
       if (currentAuthorization != null) {
-        config.__accessTokenUsed = extractBareAccessToken(
-          currentAuthorization,
-          accessTokenPrefix
-        );
+        config.__accessTokenUsed = extractBareAccessToken(currentAuthorization, accessTokenPrefix);
       }
     }
 
@@ -363,8 +350,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     },
     async (error: AxiosError) => {
       const config = error.config as
-        | (InternalAxiosRequestConfig & InternalAxiosRequestState)
-        | undefined;
+        (InternalAxiosRequestConfig & InternalAxiosRequestState) | undefined;
 
       const normalizedError = normalizeError(error);
 

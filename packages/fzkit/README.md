@@ -29,41 +29,41 @@ pnpm add fzkit axios
 ## 快速开始
 
 ```ts
-import axios from "axios";
-import { createHttpClient } from "fzkit";
+import axios from 'axios';
+import { createHttpClient } from 'fzkit';
 
 const http = createHttpClient({
   axiosConfig: {
-    baseURL: "/api",
+    baseURL: '/api',
     timeout: 15_000,
   },
-  getAccessToken: () => localStorage.getItem("access_token"),
+  getAccessToken: () => localStorage.getItem('access_token'),
   refreshAccessToken: async () => {
-    const refreshToken = localStorage.getItem("refresh_token");
+    const refreshToken = localStorage.getItem('refresh_token');
     if (!refreshToken) {
-      throw new Error("refreshToken missing");
+      throw new Error('refreshToken missing');
     }
 
-    const { data } = await axios.post("/auth/refresh", { refreshToken });
+    const { data } = await axios.post('/auth/refresh', { refreshToken });
     if (!data?.accessToken) {
-      throw new Error("refresh response missing accessToken");
+      throw new Error('refresh response missing accessToken');
     }
 
-    localStorage.setItem("access_token", data.accessToken);
+    localStorage.setItem('access_token', data.accessToken);
     if (data.refreshToken) {
-      localStorage.setItem("refresh_token", data.refreshToken);
+      localStorage.setItem('refresh_token', data.refreshToken);
     }
 
     return data.accessToken;
   },
   onAuthFailure: async () => {
-    localStorage.removeItem("access_token");
-    localStorage.removeItem("refresh_token");
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('refresh_token');
     // 跳转登录页
   },
 });
 
-const profile = await http.get("/account/profile");
+const profile = await http.get('/account/profile');
 console.log(profile.data);
 ```
 
@@ -85,7 +85,7 @@ console.log(profile.data);
    - 主会话路径 refresh 鉴权失败（`isRefreshFailure`）
    - `refreshAccessToken` 返回空 token
    - 冷却期内拿不到可用 access token
-   以下情况**不会**走 `onAuthFailure`：
+     以下情况**不会**走 `onAuthFailure`：
    - 请求级显式鉴权（`Authorization: ""` 或非空第三方 token）
    - 命中 `skipRefreshUrls`
    - 已用最新主会话 token 仍 401
@@ -106,35 +106,35 @@ import {
   type BusinessResponseResult,
   type ErrorContext,
   type ErrorMessages,
-} from "fzkit/http-client";
+} from 'fzkit/http-client';
 ```
 
-| 导出 | 说明 |
-| --- | --- |
+| 导出                        | 说明                                       |
+| --------------------------- | ------------------------------------------ |
 | `createHttpClient(options)` | 创建带鉴权/刷新/重试/合并能力的 axios 实例 |
-| `TokenRefreshManager` | 可选，多客户端共享同一套刷新与冷却状态 |
-| 相关类型 | 配置与回调类型定义 |
+| `TokenRefreshManager`       | 可选，多客户端共享同一套刷新与冷却状态     |
+| 相关类型                    | 配置与回调类型定义                         |
 
 ## 配置项
 
 ### 最小可用
 
-| 字段 | 必填 | 说明 |
-| --- | --- | --- |
-| `axiosConfig` | 是 | 透传给 `axios.create` |
-| `getAccessToken` | 是 | 读取当前 access token |
-| `refreshAccessToken` | 否 | 自定义刷新逻辑；不传则 401 直接走 `onAuthFailure` |
-| `onAuthFailure` | 否 | 登录失效收尾（清 token、跳登录） |
-| `skipRefreshUrls` | 否 | 会话无关路径：不 refresh、不 `onAuthFailure`（exact / prefix） |
+| 字段                 | 必填 | 说明                                                           |
+| -------------------- | ---- | -------------------------------------------------------------- |
+| `axiosConfig`        | 是   | 透传给 `axios.create`                                          |
+| `getAccessToken`     | 是   | 读取当前 access token                                          |
+| `refreshAccessToken` | 否   | 自定义刷新逻辑；不传则 401 直接走 `onAuthFailure`              |
+| `onAuthFailure`      | 否   | 登录失效收尾（清 token、跳登录）                               |
+| `skipRefreshUrls`    | 否   | 会话无关路径：不 refresh、不 `onAuthFailure`（exact / prefix） |
 
 ### Token 与 Headers
 
-| 字段 | 默认 | 说明 |
-| --- | --- | --- |
-| `accessTokenHeaderName` | `"Authorization"` | token 注入 / 显式鉴权判定使用的 header 名 |
-| `accessTokenPrefix` | `"Bearer"` | token 前缀 |
-| `headersProvider` | - | 每次请求动态注入 headers（可 async）；不得提供鉴权 header |
-| `refreshBufferMs` | `0` | 提前刷新窗口；`getAccessToken` 返回 `AccessTokenDetail` 时生效 |
+| 字段                    | 默认              | 说明                                                           |
+| ----------------------- | ----------------- | -------------------------------------------------------------- |
+| `accessTokenHeaderName` | `"Authorization"` | token 注入 / 显式鉴权判定使用的 header 名                      |
+| `accessTokenPrefix`     | `"Bearer"`        | token 前缀                                                     |
+| `headersProvider`       | -                 | 每次请求动态注入 headers（可 async）；不得提供鉴权 header      |
+| `refreshBufferMs`       | `0`               | 提前刷新窗口；`getAccessToken` 返回 `AccessTokenDetail` 时生效 |
 
 说明：
 
@@ -152,30 +152,30 @@ import {
 
 ```ts
 const http = createHttpClient({
-  axiosConfig: { baseURL: "/api" },
+  axiosConfig: { baseURL: '/api' },
   getAccessToken: () => ({
-    token: localStorage.getItem("access_token") ?? "",
-    expiresAt: localStorage.getItem("expires_at"),
+    token: localStorage.getItem('access_token') ?? '',
+    expiresAt: localStorage.getItem('expires_at'),
   }),
   refreshBufferMs: 60_000,
   headersProvider: () => ({
-    "x-request-id": crypto.randomUUID(),
+    'x-request-id': crypto.randomUUID(),
   }),
 });
 ```
 
 ### 刷新控制
 
-| 字段 | 默认 | 说明 |
-| --- | --- | --- |
-| `refreshAccessToken` | - | 刷新逻辑，返回类型与 `getAccessToken` 一致 |
-| `shouldRefreshByResponse` | `() => false` | 业务响应触发刷新；仅主会话路径生效，显式鉴权 / `skipRefreshUrls` 会忽略 |
-| `refreshCooldownMs` | `15000` | 刷新成功后的冷却期；与 `refreshManager` **互斥** |
-| `refreshManager` | 内部实例 | 多客户端共享刷新状态；与 `refreshCooldownMs` 互斥，传入时必须同时传 `refreshScopeKey` |
-| `refreshScopeKey` | - | 外部共享 manager 的鉴权域标识；同一 manager 的所有 client 必须严格相等 |
-| `unauthorizedStatusCode` | `401` | 触发刷新流程的 HTTP 状态码 |
-| `refreshFailureCodes` | `[]` | 仅用于 refresh 失败判定的业务 code |
-| `isRefreshFailure` | 内置默认 | 判断 refresh 是否已到需要登出的程度 |
+| 字段                      | 默认          | 说明                                                                                  |
+| ------------------------- | ------------- | ------------------------------------------------------------------------------------- |
+| `refreshAccessToken`      | -             | 刷新逻辑，返回类型与 `getAccessToken` 一致                                            |
+| `shouldRefreshByResponse` | `() => false` | 业务响应触发刷新；仅主会话路径生效，显式鉴权 / `skipRefreshUrls` 会忽略               |
+| `refreshCooldownMs`       | `15000`       | 刷新成功后的冷却期；与 `refreshManager` **互斥**                                      |
+| `refreshManager`          | 内部实例      | 多客户端共享刷新状态；与 `refreshCooldownMs` 互斥，传入时必须同时传 `refreshScopeKey` |
+| `refreshScopeKey`         | -             | 外部共享 manager 的鉴权域标识；同一 manager 的所有 client 必须严格相等                |
+| `unauthorizedStatusCode`  | `401`         | 触发刷新流程的 HTTP 状态码                                                            |
+| `refreshFailureCodes`     | `[]`          | 仅用于 refresh 失败判定的业务 code                                                    |
+| `isRefreshFailure`        | 内置默认      | 判断 refresh 是否已到需要登出的程度                                                   |
 
 默认 `isRefreshFailure`：
 
@@ -185,13 +185,13 @@ const http = createHttpClient({
 - `refreshAccessToken` 返回空 token → 按鉴权失败处理（不进冷却、不重试原请求）
 
 ```ts
-import { createHttpClient, TokenRefreshManager } from "fzkit/http-client";
+import { createHttpClient, TokenRefreshManager } from 'fzkit/http-client';
 
 const sharedManager = new TokenRefreshManager(15_000);
-const refreshScopeKey = Symbol("primary-auth");
+const refreshScopeKey = Symbol('primary-auth');
 
 const http1 = createHttpClient({
-  axiosConfig: { baseURL: "/api1" },
+  axiosConfig: { baseURL: '/api1' },
   getAccessToken: () => tokenStore.accessToken,
   refreshAccessToken: () => tokenStore.refresh(),
   refreshManager: sharedManager,
@@ -200,7 +200,7 @@ const http1 = createHttpClient({
 });
 
 const http2 = createHttpClient({
-  axiosConfig: { baseURL: "/api2" },
+  axiosConfig: { baseURL: '/api2' },
   getAccessToken: () => tokenStore.accessToken,
   refreshAccessToken: () => tokenStore.refresh(),
   refreshManager: sharedManager,
@@ -213,8 +213,8 @@ const http2 = createHttpClient({
 
 ```ts
 const http = createHttpClient({
-  axiosConfig: { baseURL: "/api" },
-  getAccessToken: async () => "",
+  axiosConfig: { baseURL: '/api' },
+  getAccessToken: async () => '',
   retryPolicy: {
     maxRetries: 2,
     // shouldRetry / retryDelay 可自定义
@@ -226,13 +226,13 @@ const http = createHttpClient({
 });
 ```
 
-| 字段 | 默认 | 说明 |
-| --- | --- | --- |
-| `retryPolicy.maxRetries` | `0` | 最大重试次数（不含首次；向下取整；硬上限 10） |
-| `retryPolicy.shouldRetry` | 网络错误或 5xx（取消不重试） | 是否重试 |
-| `retryPolicy.retryDelay` | 指数退避，上限 30s | 重试延迟；非有限/负数按 0ms；回调抛错停止重试并走 `onError` |
-| `dedupePolicy.enabled` | `false` | 是否启用 in-flight GET 合并 |
-| `dedupePolicy.generateKey` | `method:baseURL:url:stableParams:headersProvider:authFingerprint` | 合并 key |
+| 字段                       | 默认                                                              | 说明                                                        |
+| -------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------- |
+| `retryPolicy.maxRetries`   | `0`                                                               | 最大重试次数（不含首次；向下取整；硬上限 10）               |
+| `retryPolicy.shouldRetry`  | 网络错误或 5xx（取消不重试）                                      | 是否重试                                                    |
+| `retryPolicy.retryDelay`   | 指数退避，上限 30s                                                | 重试延迟；非有限/负数按 0ms；回调抛错停止重试并走 `onError` |
+| `dedupePolicy.enabled`     | `false`                                                           | 是否启用 in-flight GET 合并                                 |
+| `dedupePolicy.generateKey` | `method:baseURL:url:stableParams:headersProvider:authFingerprint` | 合并 key                                                    |
 
 补充：
 
@@ -271,28 +271,28 @@ const http = createHttpClient({
 
 ### 业务钩子
 
-| 字段 | 说明 |
-| --- | --- |
+| 字段                 | 说明                                                                           |
+| -------------------- | ------------------------------------------------------------------------------ |
 | `onBusinessResponse` | 成功响应拦截：`void` 继续，`Error` / throw 失败，完整 `AxiosResponse` 替换响应 |
-| `onError` | 请求失败 / 刷新失败钩子，可替换错误；`return Error` 与 `throw` 都会进入该钩子 |
-| `errorMessages` | 覆盖内部英文默认文案（`refreshTokenExpired` / `loginExpired`） |
+| `onError`            | 请求失败 / 刷新失败钩子，可替换错误；`return Error` 与 `throw` 都会进入该钩子  |
+| `errorMessages`      | 覆盖内部英文默认文案（`refreshTokenExpired` / `loginExpired`）                 |
 
 ```ts
 const http = createHttpClient({
-  axiosConfig: { baseURL: "/api" },
-  getAccessToken: () => localStorage.getItem("access_token"),
+  axiosConfig: { baseURL: '/api' },
+  getAccessToken: () => localStorage.getItem('access_token'),
   onBusinessResponse: (response) => {
     const data = response.data as { code?: number; message?: string };
     if (data.code !== 0) {
-      return new Error(data.message ?? "business error");
+      return new Error(data.message ?? 'business error');
     }
   },
   onError: (error, context) => {
     console.error(`[${context.type}]`, error.message);
   },
   errorMessages: {
-    refreshTokenExpired: "登录已过期，请重新登录",
-    loginExpired: "登录已失效，请重新登录",
+    refreshTokenExpired: '登录已过期，请重新登录',
+    loginExpired: '登录已失效，请重新登录',
   },
 });
 ```
@@ -391,7 +391,7 @@ refreshFailureCodes: [1001002],
 ### 6. 请求级如何临时关闭 dedupe？
 
 ```ts
-await http.get("/profile", {
+await http.get('/profile', {
   dedupePolicy: { enabled: false },
 });
 ```
@@ -406,13 +406,13 @@ await http.get("/profile", {
 
 ```ts
 // 完全无凭证
-await http.get("/public/config", {
-  headers: { Authorization: "" },
+await http.get('/public/config', {
+  headers: { Authorization: '' },
 });
 
 // 会话无关（可带主会话 token，但 401 不登出）
 // 配置 skipRefreshUrls: ["/auth/login"]
-await http.post("/auth/login", body);
+await http.post('/auth/login', body);
 ```
 
 ### 9. 类型上为什么会看到 `dedupePolicy`？
