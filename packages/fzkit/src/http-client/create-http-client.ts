@@ -108,11 +108,18 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     refreshManager,
     refreshOwner,
     isRefreshFailure: resolvedOptions.isRefreshFailure,
-    rejectRefreshAuthFailure,
-    rejectRefreshError: async (error) => {
-      throw await invokeOnError(error, { type: 'refresh' }, resolvedOptions.onError);
-    },
   });
+
+  const rejectSessionRecoveryFailure = async (recovery: {
+    type: typeof SESSION_RECOVERY_RESULT.authFailure | typeof SESSION_RECOVERY_RESULT.transientFailure;
+    error?: Error;
+  }): Promise<never> => {
+    if (recovery.type === SESSION_RECOVERY_RESULT.authFailure) {
+      return rejectRefreshAuthFailure();
+    }
+
+    throw await invokeOnError(recovery.error!, { type: 'refresh' }, resolvedOptions.onError);
+  };
 
   const rejectUnauthorizedAfterLatestToken = async (
     config: InternalAxiosRequestConfig & InternalAxiosRequestState,
@@ -166,6 +173,13 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       );
       await handleAuthFailure(authError);
       throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
+    }
+
+    if (
+      recovery.type === SESSION_RECOVERY_RESULT.authFailure ||
+      recovery.type === SESSION_RECOVERY_RESULT.transientFailure
+    ) {
+      return rejectSessionRecoveryFailure(recovery);
     }
 
     const { token } = recovery;
@@ -266,7 +280,14 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
           if (bufferMs > 0 && isTokenExpiringSoon(expiresAt, bufferMs)) {
             // fire-and-forget：refreshAccessToken 内部已调用 onError/onAuthFailure
             // 这里仅吞掉 rejection，避免 unhandledrejection，且不阻塞当前请求
-            void sessionRecovery.refresh().catch(() => {});
+            void sessionRecovery.refresh().then((recovery) => {
+              if (
+                recovery.type === SESSION_RECOVERY_RESULT.authFailure ||
+                recovery.type === SESSION_RECOVERY_RESULT.transientFailure
+              ) {
+                return rejectSessionRecoveryFailure(recovery).catch(() => {});
+              }
+            });
           }
         }
 
