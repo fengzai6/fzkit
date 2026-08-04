@@ -9,8 +9,14 @@ import type {
   ErrorContext,
   ErrorMessages,
   HttpClientOptions,
+  HttpClientInstance,
   RequestDedupePolicy,
   RetryPolicy,
+  SseCloseReason,
+  SseError,
+  SseEvent,
+  SseOptions,
+  SseSubscription,
 } from "../src/http-client";
 
 type PublicHttpClientTypes = [
@@ -21,8 +27,14 @@ type PublicHttpClientTypes = [
   ErrorContext,
   ErrorMessages,
   HttpClientOptions,
+  HttpClientInstance,
   RequestDedupePolicy,
   RetryPolicy,
+  SseCloseReason,
+  SseError,
+  SseEvent,
+  SseOptions,
+  SseSubscription,
 ];
 
 const ROOT_RUNTIME_EXPORTS = ["createHttpClient"];

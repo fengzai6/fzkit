@@ -1,8 +1,77 @@
 import { describe, expect, it, vi } from "vitest";
+import { createHttpClient } from "../../src";
 import { createSseClient } from "../../src/http-client/sse/create-sse-client";
 import { createFetchSequence, createSseResponse } from "../test-utils/sse-test-utils";
 
 describe("SSE subscription", () => {
+  it("createHttpClient 暴露 sse 订阅方法", () => {
+    const http = createHttpClient({
+      axiosConfig: { baseURL: "https://api.test" },
+      getAccessToken: async () => "token",
+    });
+
+    expect(http.sse).toBeTypeOf("function");
+  });
+
+  it("SSE 合并 defaults、调用方与 provider headers，并注入主会话 token", async () => {
+    const fetch = createFetchSequence([createSseResponse([])]);
+    const http = createHttpClient({
+      axiosConfig: {
+        baseURL: "https://api.test",
+        headers: { common: { "x-default": "default" }, get: { "x-method": "get" } } as never,
+      },
+      getAccessToken: async () => "session-token",
+      headersProvider: async () => ({ "x-provider": "provider", authorization: "ignored" }),
+    });
+
+    http.sse("/events", { fetch, reconnect: false, headers: { "x-option": "option", Authorization: "caller" } });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const headers = (fetch.mock.calls[0]?.[1] as RequestInit).headers as Headers;
+    expect(headers.get("x-default")).toBe("default");
+    expect(headers.get("x-method")).toBe("get");
+    expect(headers.get("x-option")).toBe("option");
+    expect(headers.get("x-provider")).toBe("provider");
+    expect(headers.get("authorization")).toBe("caller");
+    expect(headers.get("accept")).toBe("application/json, text/plain, */*");
+  });
+
+  it("主会话 401 经 refresh 后使用新 token 立即重连", async () => {
+    let token = "old-token";
+    const refreshAccessToken = vi.fn(async () => { token = "new-token"; return token; });
+    const fetch = createFetchSequence([
+      new Response(null, { status: 401 }),
+      createSseResponse([]),
+    ]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: "https://api.test" },
+      getAccessToken: async () => token,
+      refreshAccessToken,
+    });
+
+    http.sse("/events", { fetch, reconnect: false });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(((fetch.mock.calls[1]?.[1] as RequestInit).headers as Headers).get("authorization")).toBe("Bearer new-token");
+  });
+
+  it("显式 auth 与 skipRefreshUrl 的 401 不 refresh 也不触发 onAuthFailure", async () => {
+    const refreshAccessToken = vi.fn(async () => "new-token");
+    const onAuthFailure = vi.fn();
+    const response = new Response(null, { status: 401 });
+    const http = createHttpClient({
+      axiosConfig: { baseURL: "https://api.test" },
+      getAccessToken: async () => "session-token",
+      refreshAccessToken,
+      onAuthFailure,
+      skipRefreshUrls: ["/auth"],
+    });
+
+    http.sse("/events", { fetch: createFetchSequence([response]), headers: { Authorization: "third-party" } });
+    http.sse("/auth/events", { fetch: createFetchSequence([response]) });
+    await vi.waitFor(() => expect(refreshAccessToken).not.toHaveBeenCalled());
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
   it("解析默认 message event，并在 close 后只调用一次 onClose", async () => {
     const fetch = createFetchSequence([createSseResponse(["data: hello\n\n"])]);
     const onMessage = vi.fn();

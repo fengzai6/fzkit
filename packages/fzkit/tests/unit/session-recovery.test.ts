@@ -10,6 +10,8 @@ const createRecovery = (options: {
   refreshManager?: TokenRefreshManager;
   refreshOwner?: symbol;
   isRefreshFailure?: (error: unknown) => boolean;
+  rejectRefreshAuthFailure?: () => Promise<never>;
+  rejectRefreshError?: (error: Error) => Promise<never>;
 } = {}) =>
   createSessionRecovery({
     getAccessToken: options.getAccessToken ?? (async () => "latest-token"),
@@ -17,6 +19,12 @@ const createRecovery = (options: {
     refreshManager: options.refreshManager ?? new TokenRefreshManager(15_000),
     refreshOwner: options.refreshOwner ?? Symbol("test-owner"),
     isRefreshFailure: options.isRefreshFailure ?? (() => false),
+    rejectRefreshAuthFailure:
+      options.rejectRefreshAuthFailure ??
+      (async () => { throw new Error("refresh auth failure"); }),
+    rejectRefreshError:
+      options.rejectRefreshError ??
+      (async (error) => { throw error; }),
   });
 
 describe("createSessionRecovery", () => {
@@ -192,7 +200,7 @@ describe("createSessionRecovery", () => {
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
-    ).resolves.toEqual({ type: "auth-failure" });
+    ).resolves.toMatchObject({ type: "auth-failure", handled: true, error: { message: "refresh auth failure" } });
   });
 
   it("刷新错误按 isRefreshFailure 返回 auth-failure 或 transient-failure", async () => {
@@ -213,7 +221,8 @@ describe("createSessionRecovery", () => {
       })
     ).resolves.toMatchObject({
       type: "auth-failure",
-      error: { message: authError.message },
+      error: { message: "refresh auth failure" },
+      handled: true,
     });
 
     const networkError = new Error("network down");
@@ -233,6 +242,7 @@ describe("createSessionRecovery", () => {
     ).resolves.toMatchObject({
       type: "transient-failure",
       error: { message: networkError.message },
+      handled: true,
     });
   });
 });

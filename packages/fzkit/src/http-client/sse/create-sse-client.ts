@@ -4,13 +4,28 @@ import { assertReplayableBody, createSseError, getReconnectDelay, resolveSseUrl 
 
 export interface CreateSseClientDependencies {
   fetch?: typeof fetch;
-  baseURL?: string;
+  baseURL?: string | (() => string | undefined);
   defaultCredentials?: RequestCredentials;
-  defaultHeaders?: () => HeadersInit;
-  prepareHeaders?: (options: SseOptions, lastEventId?: string) => Promise<Headers> | Headers;
-  onUnauthorized?: () => Promise<"retry" | "close" | "transient">;
+  defaultHeaders?: (method: "GET" | "POST") => HeadersInit;
+  prepareHeaders?: (options: SseOptions, url: string, lastEventId?: string) => Promise<SsePreparedRequest> | SsePreparedRequest;
+  createUnauthorizedHandler?: () => (input: {
+    url: string;
+    headers: Headers;
+    explicitAuthorization: boolean;
+    skipRefresh: boolean;
+    usedToken: string;
+    retriedWithStoreToken: boolean;
+    retriedAfterRefresh: boolean;
+  }) => Promise<"retry" | "close" | "transient">;
+  getUsedToken?: (headers: Headers) => string;
   setTimeout?: (callback: () => void, delay: number) => ReturnType<typeof setTimeout>;
   clearTimeout?: (timer: ReturnType<typeof setTimeout>) => void;
+}
+
+export interface SsePreparedRequest {
+  headers: Headers;
+  explicitAuthorization: boolean;
+  skipRefresh: boolean;
 }
 
 export const createSseClient = (dependencies: CreateSseClientDependencies) => {
@@ -25,6 +40,12 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let lastEventId: string | undefined;
     let retries = 0;
+    let usedToken = "";
+    let retriedWithStoreToken = false;
+    let retriedAfterRefresh = false;
+    let explicitAuthorization = false;
+    let skipRefresh = false;
+    const onUnauthorized = dependencies.createUnauthorizedHandler?.();
     const close = (reason: "manual" | "signal" | "error" | "reconnect-disabled" | "max-retries") => {
       if (closeCalled) return;
       closeCalled = true;
@@ -49,23 +70,31 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       if (closed) return;
       activeController = new AbortController();
       try {
-        const headers = dependencies.prepareHeaders
-          ? await dependencies.prepareHeaders(options, lastEventId)
-          : new Headers(dependencies.defaultHeaders?.());
+        const prepared = dependencies.prepareHeaders
+          ? await dependencies.prepareHeaders(options, url, lastEventId)
+          : { headers: new Headers(dependencies.defaultHeaders?.(method)), explicitAuthorization: false, skipRefresh: false };
+        const headers = prepared.headers;
+        explicitAuthorization = prepared.explicitAuthorization;
+        skipRefresh = prepared.skipRefresh;
         if (!dependencies.prepareHeaders) {
           new Headers(options.headers).forEach((value, name) => headers.set(name, value));
           if (!headers.has("Accept")) headers.set("Accept", "text/event-stream");
           if (lastEventId !== undefined) headers.set("Last-Event-ID", lastEventId);
         }
-        const response = await fetchImplementation(resolveSseUrl(url, dependencies.baseURL), {
+        const baseURL = typeof dependencies.baseURL === "function" ? dependencies.baseURL() : dependencies.baseURL;
+        const response = await fetchImplementation(resolveSseUrl(url, baseURL), {
           method, body: options.body, headers, signal: activeController.signal,
           credentials: options.credentials ?? dependencies.defaultCredentials,
           cache: options.cache, redirect: options.redirect, mode: options.mode, referrer: options.referrer,
           referrerPolicy: options.referrerPolicy, integrity: options.integrity, keepalive: options.keepalive,
         });
-        if (response.status === 401 && dependencies.onUnauthorized) {
-          const decision = await dependencies.onUnauthorized();
-          if (decision === "retry") return void connect();
+        usedToken = dependencies.getUsedToken?.(headers) ?? usedToken;
+        if (response.status === 401 && onUnauthorized) {
+          const decision = await onUnauthorized({ url, headers, explicitAuthorization, skipRefresh, usedToken, retriedWithStoreToken, retriedAfterRefresh });
+          if (decision === "retry") {
+            retriedWithStoreToken = true;
+            return void connect();
+          }
           if (decision === "transient") return schedule();
           return close("error");
         }

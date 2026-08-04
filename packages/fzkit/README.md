@@ -420,6 +420,29 @@ await http.post("/auth/login", body);
 当前通过 `declare module "axios"` 扩展了请求配置，方便请求级覆盖。  
 该字段只对 `createHttpClient` 创建的实例有运行时效果。
 
+## SSE
+
+`createHttpClient()` 返回的实例提供 `http.sse()`。它使用 Fetch 与 ReadableStream，不经过 Axios 的 adapter、interceptor、retry、dedupe 或响应转换链路。
+
+```ts
+const subscription = http.sse("/events", {
+  method: "POST",
+  body: JSON.stringify({ conversationId }),
+  headers: { "content-type": "application/json" },
+  onMessage(event) {
+    console.log(event.event, event.data);
+  },
+});
+
+subscription.close();
+```
+
+- 支持 `GET`、`POST` 和受控的 Fetch 字段；现代浏览器可直接使用，Node.js 需调用方传入兼容的 `fetch`。
+- 每次连接都会重新读取主会话 token 与 `headersProvider`；显式 `Authorization` 和 `skipRefreshUrls` 与 HTTP 请求一样隔离 refresh / `onAuthFailure`。
+- 默认在网络异常、EOF、429、5xx 后指数退避重连；`reconnect: false` 可以关闭传输重连。
+- POST 自动重连只支持可重放 body；`ReadableStream` body 必须设置 `reconnect: false`。
+- `onMessage` 接收所有事件；未声明 `event:` 时事件名为 `message`，data 保留原始字符串。
+
 ## 测试
 
 ```bash

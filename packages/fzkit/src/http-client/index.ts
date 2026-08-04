@@ -8,7 +8,9 @@ export type {
 } from './types/common';
 export type {
   DedupePolicy,
+  HttpClientInstance,
   HttpClientOptions,
   RequestDedupePolicy,
   RetryPolicy,
 } from './types/http-client-options';
+export type { SseCloseReason, SseError, SseEvent, SseOptions, SseSubscription } from './sse/types';

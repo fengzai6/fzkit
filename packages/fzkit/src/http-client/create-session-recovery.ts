@@ -19,13 +19,13 @@ export type SessionRecoveryResult =
     }
   | { type: typeof SESSION_RECOVERY_RESULT.reject }
   | { type: typeof SESSION_RECOVERY_RESULT.loginExpired }
-  | { type: typeof SESSION_RECOVERY_RESULT.authFailure; error?: Error }
-  | { type: typeof SESSION_RECOVERY_RESULT.transientFailure; error: Error };
+  | { type: typeof SESSION_RECOVERY_RESULT.authFailure; error?: Error; handled: boolean }
+  | { type: typeof SESSION_RECOVERY_RESULT.transientFailure; error: Error; handled: boolean };
 
 type RefreshResult =
   | { type: "success"; result: AccessTokenResult | typeof REFRESH_SKIPPED }
-  | { type: typeof SESSION_RECOVERY_RESULT.authFailure; error?: Error }
-  | { type: typeof SESSION_RECOVERY_RESULT.transientFailure; error: Error };
+  | { type: typeof SESSION_RECOVERY_RESULT.authFailure; error?: Error; owner: symbol }
+  | { type: typeof SESSION_RECOVERY_RESULT.transientFailure; error: Error; owner: symbol };
 
 interface CreateSessionRecoveryOptions<T extends AccessTokenResult> {
   getAccessToken: () => T | Promise<T>;
@@ -33,6 +33,8 @@ interface CreateSessionRecoveryOptions<T extends AccessTokenResult> {
   refreshManager: TokenRefreshManager;
   refreshOwner: symbol;
   isRefreshFailure: (error: unknown) => boolean;
+  rejectRefreshAuthFailure: () => Promise<never>;
+  rejectRefreshError: (error: Error) => Promise<never>;
 }
 
 /**
@@ -47,6 +49,8 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
   refreshManager,
   refreshOwner,
   isRefreshFailure,
+  rejectRefreshAuthFailure,
+  rejectRefreshError,
 }: CreateSessionRecoveryOptions<T>) => {
   let refreshAccessTokenDepth = 0;
   const refreshEnabled = requestRefreshAccessToken !== undefined;
@@ -56,7 +60,7 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
       throw new Error(DEFAULT_MESSAGES.refreshDisabled);
     }
 
-    let result: AccessTokenResult;
+    let result: AccessTokenResult | undefined;
     try {
       let refreshResult: T | Promise<T>;
       refreshAccessTokenDepth += 1;
@@ -70,16 +74,28 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
       result = await refreshResult;
     } catch (error) {
       if (isRefreshFailure(error)) {
-        throw { type: SESSION_RECOVERY_RESULT.authFailure, error: normalizeError(error) };
+        try {
+          await rejectRefreshAuthFailure();
+        } catch (handledError) {
+          throw { type: SESSION_RECOVERY_RESULT.authFailure, error: normalizeError(handledError), owner: refreshOwner };
+        }
       }
-      throw { type: SESSION_RECOVERY_RESULT.transientFailure, error: normalizeError(error) };
+      try {
+        await rejectRefreshError(normalizeError(error));
+      } catch (handledError) {
+        throw { type: SESSION_RECOVERY_RESULT.transientFailure, error: normalizeError(handledError), owner: refreshOwner };
+      }
     }
 
-    if (!normalizeTokenResult(result).token) {
-      throw { type: SESSION_RECOVERY_RESULT.authFailure };
+    if (!normalizeTokenResult(result!).token) {
+      try {
+        await rejectRefreshAuthFailure();
+      } catch (handledError) {
+        throw { type: SESSION_RECOVERY_RESULT.authFailure, error: normalizeError(handledError), owner: refreshOwner };
+      }
     }
 
-    return result;
+    return result!;
   };
 
   const refresh = async (): Promise<RefreshResult> => {
@@ -87,6 +103,7 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
       return {
         type: SESSION_RECOVERY_RESULT.transientFailure,
         error: new Error(DEFAULT_MESSAGES.refreshDisabled),
+        owner: refreshOwner,
       };
     }
 
@@ -112,6 +129,7 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
       return {
         type: SESSION_RECOVERY_RESULT.transientFailure,
         error: normalizeError(cloneError(normalizeError(error))),
+        owner: refreshOwner,
       };
     }
   };
@@ -143,7 +161,18 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
     const refreshOutcome = await refresh();
 
     if (refreshOutcome.type !== "success") {
-      return refreshOutcome;
+      if (refreshOutcome.type === SESSION_RECOVERY_RESULT.authFailure) {
+        return {
+          type: SESSION_RECOVERY_RESULT.authFailure,
+          error: refreshOutcome.error,
+          handled: true,
+        };
+      }
+      return {
+        type: SESSION_RECOVERY_RESULT.transientFailure,
+        error: refreshOutcome.error,
+        handled: true,
+      };
     }
 
     const refreshResult = refreshOutcome.result;
