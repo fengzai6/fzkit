@@ -38,7 +38,7 @@ type PublicHttpClientTypes = [
 ];
 
 const ROOT_RUNTIME_EXPORTS = ['createHttpClient'];
-const HTTP_CLIENT_RUNTIME_EXPORTS = ['TokenRefreshManager', 'createHttpClient'];
+const HTTP_CLIENT_RUNTIME_EXPORTS = ['SseError', 'TokenRefreshManager', 'createHttpClient'];
 
 describe('public entries', () => {
   it('根入口只公开 createHttpClient', () => {

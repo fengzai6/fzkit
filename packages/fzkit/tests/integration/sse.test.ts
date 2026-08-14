@@ -36,7 +36,7 @@ describe('SSE subscription', () => {
     expect(headers.get('x-option')).toBe('option');
     expect(headers.get('x-provider')).toBe('provider');
     expect(headers.get('authorization')).toBe('caller');
-    expect(headers.get('accept')).toBe('application/json, text/plain, */*');
+    expect(headers.get('accept')).toBe('text/event-stream');
   });
 
   it('主会话 401 经 refresh 后使用新 token 立即重连', async () => {
@@ -58,6 +58,156 @@ describe('SSE subscription', () => {
     expect(
       ((fetch.mock.calls[1]?.[1] as RequestInit).headers as Headers).get('authorization')
     ).toBe('Bearer new-token');
+  });
+
+  it('refresh 返回 token 但 store 未同步时仍用 recovery.token 重连', async () => {
+    // store 故意不更新，验证 SSE 与 HTTP 一样直接使用 recovery.token
+    const refreshAccessToken = vi.fn(async () => 'recovered-token');
+    const fetch = createFetchSequence([
+      new Response(null, { status: 401 }),
+      createSseResponse([]),
+    ]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.test' },
+      getAccessToken: async () => 'stale-token',
+      refreshAccessToken,
+    });
+
+    http.sse('/events', { fetch, reconnect: false });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(
+      ((fetch.mock.calls[1]?.[1] as RequestInit).headers as Headers).get('authorization')
+    ).toBe('Bearer recovered-token');
+  });
+
+  it('prepareHeaders 抛错时关闭且不传输重连', async () => {
+    const onClose = vi.fn();
+    const onError = vi.fn();
+    const fetch = vi.fn(async () => createSseResponse([]));
+    const sse = createSseClient({
+      fetch,
+      prepareHeaders: async () => {
+        throw new Error('store unavailable');
+      },
+      setTimeout: () => 1 as unknown as ReturnType<typeof setTimeout>,
+      clearTimeout: vi.fn(),
+    });
+
+    sse('/events', { onClose, onError, reconnect: true });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refresh 后再次 401 关闭且不再 refresh', async () => {
+    let token = 'old-token';
+    const refreshAccessToken = vi.fn(async () => {
+      token = 'new-token';
+      return token;
+    });
+    const onClose = vi.fn();
+    const onError = vi.fn();
+    const fetch = createFetchSequence([
+      new Response(null, { status: 401 }),
+      new Response(null, { status: 401 }),
+    ]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.test' },
+      getAccessToken: async () => token,
+      refreshAccessToken,
+    });
+
+    http.sse('/events', { fetch, reconnect: true, onClose, onError });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('成功建流后鉴权 flag 复位，同一订阅后续 401 可再次 refresh', async () => {
+    let token = 'token-1';
+    let refreshCount = 0;
+    const refreshAccessToken = vi.fn(async () => {
+      refreshCount += 1;
+      token = `token-${refreshCount + 1}`;
+      return token;
+    });
+    const onMessage = vi.fn();
+    const fetch = createFetchSequence([
+      new Response(null, { status: 401 }),
+      createSseResponse(['data: hello\n\n']),
+      new Response(null, { status: 401 }),
+      createSseResponse(['data: world\n\n']),
+    ]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.test' },
+      getAccessToken: async () => token,
+      refreshAccessToken,
+      refreshCooldownMs: 0,
+    });
+
+    vi.useFakeTimers();
+    try {
+      const subscription = http.sse('/events', { fetch, onMessage, reconnect: true });
+      await vi.waitFor(() =>
+        expect(onMessage).toHaveBeenCalledWith({ event: 'message', data: 'hello' })
+      );
+      expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() =>
+        expect(onMessage).toHaveBeenCalledWith({ event: 'message', data: 'world' })
+      );
+      expect(refreshAccessToken).toHaveBeenCalledTimes(2);
+      subscription.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refresh 鉴权失败时 onAuthFailure 一次、关闭且不传输重连', async () => {
+    const refreshAccessToken = vi.fn(async () => {
+      throw Object.assign(new Error('refresh 401'), { response: { status: 401 } });
+    });
+    const onAuthFailure = vi.fn();
+    const onClose = vi.fn();
+    const fetch = createFetchSequence([new Response(null, { status: 401 })]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.test' },
+      getAccessToken: async () => 'old-token',
+      refreshAccessToken,
+      onAuthFailure,
+      isRefreshFailure: () => true,
+    });
+
+    http.sse('/events', { fetch, onClose, reconnect: true });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
+    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // 给 schedule 一点机会；若误 schedule，后续 tick 会多一次 fetch
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('自定义 unauthorizedStatusCode 触发会话恢复', async () => {
+    let token = 'old-token';
+    const refreshAccessToken = vi.fn(async () => {
+      token = 'new-token';
+      return token;
+    });
+    const fetch = createFetchSequence([
+      new Response(null, { status: 498 }),
+      createSseResponse([]),
+    ]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.test' },
+      getAccessToken: async () => token,
+      refreshAccessToken,
+      unauthorizedStatusCode: 498,
+    });
+
+    http.sse('/events', { fetch, reconnect: false });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
   });
 
   it('显式 auth 与 skipRefreshUrl 的 401 不 refresh 也不触发 onAuthFailure', async () => {

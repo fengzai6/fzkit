@@ -9,4 +9,5 @@ export type {
   RequestDedupePolicy,
   RetryPolicy,
 } from './types/http-client-options';
-export type { SseCloseReason, SseError, SseEvent, SseOptions, SseSubscription } from './sse/types';
+export { SseError } from './sse/types';
+export type { SseCloseReason, SseEvent, SseOptions, SseSubscription } from './sse/types';

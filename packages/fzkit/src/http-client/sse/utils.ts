@@ -26,9 +26,8 @@ export const createSseHeaders = (input: {
   if (input.authorization) {
     headers.set(input.authorization.name, input.authorization.value);
   }
-  if (!headers.has('Accept')) {
-    headers.set('Accept', 'text/event-stream');
-  }
+  // SSE 必须强制 Accept，避免被 Axios 默认 application/json 挡住
+  headers.set('Accept', 'text/event-stream');
   if (input.lastEventId !== undefined) {
     headers.set('Last-Event-ID', input.lastEventId);
   }
