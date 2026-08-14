@@ -3,14 +3,18 @@ import type { SseOptions, SseSubscription } from './types';
 import { assertReplayableBody, createSseError, getReconnectDelay, resolveSseUrl } from './utils';
 
 export type SseUnauthorizedDecision =
-  | {
-      type: 'retry';
-      token: string;
-      retriedWithStoreToken: boolean;
-      retriedAfterRefresh: boolean;
-    }
-  | { type: 'close' }
-  | { type: 'transient' };
+  { type: 'retry'; token: string } | { type: 'close' } | { type: 'transient' };
+
+export interface SseAuthSession {
+  /** 401 时决策下一步：retry(token) / close / transient。鉴权恢复状态由会话层持有。 */
+  onUnauthorized(input: {
+    explicitAuthorization: boolean;
+    skipRefresh: boolean;
+    usedToken: string;
+  }): Promise<SseUnauthorizedDecision>;
+  /** 成功建流后回调，供会话层复位鉴权恢复状态（onOpen 之前调用）。 */
+  onConnected(): void;
+}
 
 export interface CreateSseClientDependencies {
   fetch?: typeof fetch;
@@ -23,18 +27,11 @@ export interface CreateSseClientDependencies {
     options: SseOptions,
     url: string,
     lastEventId?: string,
-    /** 鉴权恢复返回的 token，优先于 store 回读，对齐 HTTP 路径 */
-    forceToken?: string
+    /** 会话恢复已决定的 token，优先于 store 回读，对齐 HTTP 重试路径 */
+    recoveryToken?: string
   ) => Promise<SsePreparedRequest> | SsePreparedRequest;
-  createUnauthorizedHandler?: () => (input: {
-    url: string;
-    headers: Headers;
-    explicitAuthorization: boolean;
-    skipRefresh: boolean;
-    usedToken: string;
-    retriedWithStoreToken: boolean;
-    retriedAfterRefresh: boolean;
-  }) => Promise<SseUnauthorizedDecision>;
+  /** 每次订阅创建独立鉴权会话，内部持有该订阅的鉴权恢复状态 */
+  createAuthSession?: () => SseAuthSession;
   getUsedToken?: (headers: Headers) => string;
   setTimeout?: (callback: () => void, delay: number) => ReturnType<typeof setTimeout>;
   clearTimeout?: (timer: ReturnType<typeof setTimeout>) => void;
@@ -70,13 +67,11 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     let lastEventId: string | undefined;
     let retries = 0;
     let usedToken = '';
-    let retriedWithStoreToken = false;
-    let retriedAfterRefresh = false;
     let explicitAuthorization = false;
     let skipRefresh = false;
-    let forceToken: string | undefined;
+    let recoveryToken: string | undefined;
 
-    const onUnauthorized = dependencies.createUnauthorizedHandler?.();
+    const authSession = dependencies.createAuthSession?.();
 
     const close = (
       reason: 'manual' | 'signal' | 'error' | 'reconnect-disabled' | 'max-retries'
@@ -120,12 +115,12 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       if (closed) return;
       activeController = new AbortController();
       let preparing = true;
-      const retryToken = forceToken;
-      forceToken = undefined;
+      const pendingRecoveryToken = recoveryToken;
+      recoveryToken = undefined;
 
       try {
         const prepared = dependencies.prepareHeaders
-          ? await dependencies.prepareHeaders(options, url, lastEventId, retryToken)
+          ? await dependencies.prepareHeaders(options, url, lastEventId, pendingRecoveryToken)
           : {
               headers: new Headers(dependencies.defaultHeaders?.(method)),
               explicitAuthorization: false,
@@ -167,21 +162,15 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
 
         usedToken = dependencies.getUsedToken?.(headers) ?? usedToken;
 
-        if (isUnauthorized(response.status) && onUnauthorized) {
-          const decision = await onUnauthorized({
-            url,
-            headers,
+        if (isUnauthorized(response.status) && authSession) {
+          const decision = await authSession.onUnauthorized({
             explicitAuthorization,
             skipRefresh,
             usedToken,
-            retriedWithStoreToken,
-            retriedAfterRefresh,
           });
           discardBody(response);
           if (decision.type === 'retry') {
-            retriedWithStoreToken = decision.retriedWithStoreToken;
-            retriedAfterRefresh = decision.retriedAfterRefresh;
-            forceToken = decision.token;
+            recoveryToken = decision.token;
             return void connect();
           }
           if (decision.type === 'transient') return schedule();
@@ -212,9 +201,8 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           return close('error');
         }
 
-        // 成功建流后复位鉴权 flag，允许长连接后续 401 再次恢复
-        retriedWithStoreToken = false;
-        retriedAfterRefresh = false;
+        // 成功建流后复位会话层鉴权恢复状态，允许长连接后续 401 再次恢复
+        authSession?.onConnected();
 
         try {
           const result = options.onOpen?.(response);

@@ -87,6 +87,15 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     }
   };
 
+  /**
+   * 鉴权失败副作用（onAuthFailure → onError），返回最终错误。
+   * HTTP 请求路径用 throw 传播；SSE 传输路径吞掉，避免掉进 schedule() 重连风暴。
+   */
+  const applyAuthFailure = async (authError: Error, type: ErrorContext['type']): Promise<Error> => {
+    await handleAuthFailure(authError);
+    return invokeOnError(authError, { type }, resolvedOptions.onError);
+  };
+
   const rejectWithError = async (error: unknown, type: ErrorContext['type']) => {
     const normalized = normalizeError(error);
     const finalError = await invokeOnError(normalized, { type }, resolvedOptions.onError);
@@ -97,8 +106,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     const authError = new Error(
       resolvedOptions.errorMessages?.refreshTokenExpired ?? DEFAULT_MESSAGES.refreshTokenExpired
     );
-    await handleAuthFailure(authError);
-    throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
+    throw await applyAuthFailure(authError, 'refresh');
   };
 
   const sessionRecovery = createSessionRecovery({
@@ -128,7 +136,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     defaultCredentials: instance.defaults.withCredentials === true ? 'include' : undefined,
     defaultHeaders: (method) => getDefaultSseHeaders(method),
     isUnauthorized: (status) => status === resolvedOptions.unauthorizedStatusCode,
-    prepareHeaders: async (sseOptions, requestUrl, lastEventId, forceToken) => {
+    prepareHeaders: async (sseOptions, requestUrl, lastEventId, recoveryToken) => {
       const method = sseOptions.method ?? 'GET';
       const accessTokenHeaderName = resolvedOptions.accessTokenHeaderName;
       const requestAuthorization = new Headers(sseOptions.headers).get(accessTokenHeaderName);
@@ -143,11 +151,11 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
       let authorization: { name: string; value: string } | undefined;
       let terminalError: unknown;
-      if (forceToken) {
-        // 鉴权恢复 token 优先，对齐 HTTP 直接写回 recovery.token
+      if (recoveryToken) {
+        // 会话恢复 token 优先，对齐 HTTP 直接写回 recovery.token
         authorization = {
           name: accessTokenHeaderName,
-          value: formatAccessToken(resolvedOptions.accessTokenPrefix, forceToken),
+          value: formatAccessToken(resolvedOptions.accessTokenPrefix, recoveryToken),
         };
       } else if (!explicitIntent.isExplicit) {
         let tokenResult = await resolvedOptions.getAccessToken();
@@ -165,8 +173,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
             tokenResult = await resolvedOptions.getAccessToken();
           } else if (refreshResult.type === SESSION_RECOVERY_RESULT.authFailure) {
             // 主动 refresh 鉴权失败：不带旧 token 建连
-            terminalError =
-              refreshResult.error ?? new Error(DEFAULT_MESSAGES.refreshTokenExpired);
+            terminalError = refreshResult.error ?? new Error(DEFAULT_MESSAGES.refreshTokenExpired);
           }
         }
         const token = normalizeTokenResult(tokenResult).token;
@@ -196,57 +203,70 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
         headers.get(resolvedOptions.accessTokenHeaderName),
         resolvedOptions.accessTokenPrefix
       ),
-    createUnauthorizedHandler: () => async (state) => {
-      if (
-        shouldBypassSessionRecovery({
-          skipRefresh: state.skipRefresh,
-          explicitAuthorization: state.explicitAuthorization,
-        })
-      )
-        return { type: 'close' };
-      if (!sessionRecovery.isRefreshEnabled()) {
-        try {
-          const authError = new Error(
-            `SSE request failed with status ${resolvedOptions.unauthorizedStatusCode}`
-          );
-          await handleAuthFailure(authError);
-          await invokeOnError(authError, { type: 'request' }, resolvedOptions.onError);
-        } catch {
-          // SSE 侧吞掉鉴权副作用错误，避免掉进传输层 schedule()
-        }
-        return { type: 'close' };
-      }
-      const recovery = await sessionRecovery.recoverUnauthorized(state);
-      if (recovery.type === SESSION_RECOVERY_RESULT.retry) {
-        return {
-          type: 'retry',
-          token: recovery.token,
-          retriedWithStoreToken: recovery.retriedWithStoreToken,
-          retriedAfterRefresh: recovery.retriedAfterRefresh,
-        };
-      }
-      if (recovery.type === SESSION_RECOVERY_RESULT.transientFailure) return { type: 'transient' };
-      if (
-        recovery.type === SESSION_RECOVERY_RESULT.authFailure ||
-        recovery.type === SESSION_RECOVERY_RESULT.loginExpired
-      ) {
-        // 执行鉴权失败副作用，但绝不 throw 进 SSE 传输 catch → schedule()
-        try {
-          if (recovery.type === SESSION_RECOVERY_RESULT.loginExpired || !recovery.handled) {
-            const authError = new Error(
-              recovery.type === SESSION_RECOVERY_RESULT.loginExpired
-                ? (resolvedOptions.errorMessages?.loginExpired ?? DEFAULT_MESSAGES.loginExpired)
-                : (resolvedOptions.errorMessages?.refreshTokenExpired ??
-                  DEFAULT_MESSAGES.refreshTokenExpired)
-            );
-            await handleAuthFailure(authError);
-            await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
+    createAuthSession: () => {
+      // 鉴权恢复状态归会话层持有，传输层只认 retry(token) / close / transient
+      let retriedWithStoreToken = false;
+      let retriedAfterRefresh = false;
+
+      return {
+        onUnauthorized: async (state) => {
+          if (
+            shouldBypassSessionRecovery({
+              skipRefresh: state.skipRefresh,
+              explicitAuthorization: state.explicitAuthorization,
+            })
+          )
+            return { type: 'close' };
+          if (!sessionRecovery.isRefreshEnabled()) {
+            try {
+              const authError = new Error(
+                `SSE request failed with status ${resolvedOptions.unauthorizedStatusCode}`
+              );
+              await applyAuthFailure(authError, 'request');
+            } catch {
+              // SSE 侧吞掉鉴权副作用错误，避免掉进传输层 schedule()
+            }
+            return { type: 'close' };
           }
-        } catch {
-          // 吞掉，保证 close 语义
-        }
-      }
-      return { type: 'close' };
+          const recovery = await sessionRecovery.recoverUnauthorized({
+            usedToken: state.usedToken,
+            retriedWithStoreToken,
+            retriedAfterRefresh,
+          });
+          if (recovery.type === SESSION_RECOVERY_RESULT.retry) {
+            retriedWithStoreToken = recovery.retriedWithStoreToken;
+            retriedAfterRefresh = recovery.retriedAfterRefresh;
+            return { type: 'retry', token: recovery.token };
+          }
+          if (recovery.type === SESSION_RECOVERY_RESULT.transientFailure)
+            return { type: 'transient' };
+          if (
+            recovery.type === SESSION_RECOVERY_RESULT.authFailure ||
+            recovery.type === SESSION_RECOVERY_RESULT.loginExpired
+          ) {
+            // 执行鉴权失败副作用，但绝不 throw 进 SSE 传输 catch → schedule()
+            try {
+              if (recovery.type === SESSION_RECOVERY_RESULT.loginExpired || !recovery.handled) {
+                const authError = new Error(
+                  recovery.type === SESSION_RECOVERY_RESULT.loginExpired
+                    ? (resolvedOptions.errorMessages?.loginExpired ?? DEFAULT_MESSAGES.loginExpired)
+                    : (resolvedOptions.errorMessages?.refreshTokenExpired ??
+                        DEFAULT_MESSAGES.refreshTokenExpired)
+                );
+                await applyAuthFailure(authError, 'refresh');
+              }
+            } catch {
+              // 吞掉，保证 close 语义
+            }
+          }
+          return { type: 'close' };
+        },
+        onConnected: () => {
+          // 成功建流后复位，允许长连接后续 401 再次恢复
+          retriedWithStoreToken = false;
+          retriedAfterRefresh = false;
+        },
+      };
     },
   });
 
@@ -316,8 +336,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       const authError = new Error(
         resolvedOptions.errorMessages?.loginExpired ?? DEFAULT_MESSAGES.loginExpired
       );
-      await handleAuthFailure(authError);
-      throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
+      throw await applyAuthFailure(authError, 'refresh');
     }
 
     if (
