@@ -63,10 +63,7 @@ describe('SSE subscription', () => {
   it('refresh 返回 token 但 store 未同步时仍用 recovery.token 重连', async () => {
     // store 故意不更新，验证 SSE 与 HTTP 一样直接使用 recovery.token
     const refreshAccessToken = vi.fn(async () => 'recovered-token');
-    const fetch = createFetchSequence([
-      new Response(null, { status: 401 }),
-      createSseResponse([]),
-    ]);
+    const fetch = createFetchSequence([new Response(null, { status: 401 }), createSseResponse([])]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
       getAccessToken: async () => 'stale-token',
@@ -194,10 +191,7 @@ describe('SSE subscription', () => {
       token = 'new-token';
       return token;
     });
-    const fetch = createFetchSequence([
-      new Response(null, { status: 498 }),
-      createSseResponse([]),
-    ]);
+    const fetch = createFetchSequence([new Response(null, { status: 498 }), createSseResponse([])]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
       getAccessToken: async () => token,
@@ -323,5 +317,98 @@ describe('SSE subscription', () => {
     controller.abort();
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('signal'));
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('尊重服务端 retry: 字段作为重连下限', async () => {
+    const fetch = createFetchSequence([
+      createSseResponse(['retry: 5000\n\n']),
+      createSseResponse([]),
+    ]);
+    const scheduled: Array<{ callback: () => void; delay: number }> = [];
+    const sse = createSseClient({
+      fetch,
+      baseURL: 'https://api.test',
+      setTimeout: (callback, delay) => {
+        scheduled.push({ callback, delay });
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: vi.fn(),
+    });
+
+    const subscription = sse('/events', {});
+    await vi.waitFor(() => expect(scheduled).toHaveLength(1));
+    expect(scheduled[0]?.delay).toBe(5000);
+    subscription.close();
+  });
+
+  it('空闲超时触发 idle 重连', async () => {
+    const fetch = vi.fn(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init?.signal?.addEventListener(
+                'abort',
+                () => controller.error(new DOMException('The operation was aborted', 'AbortError')),
+                { once: true }
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        )
+    );
+    const onRetry = vi.fn();
+    const subscription = createSseClient({ fetch })('/events', { idleTimeoutMs: 20, onRetry });
+
+    await vi.waitFor(() =>
+      expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ reason: 'idle' }))
+    );
+    subscription.close();
+  });
+
+  it('播种 lastEventId 作为首请求游标，并随事件更新 getter', async () => {
+    const fetch = createFetchSequence([createSseResponse(['id: cursor-2\ndata: x\n\n'])]);
+    const sse = createSseClient({ fetch, baseURL: 'https://api.test' });
+
+    const subscription = sse('/events', { lastEventId: 'seed-0', reconnect: false });
+
+    await vi.waitFor(() => expect(subscription.lastEventId).toBe('cursor-2'));
+    expect(
+      ((fetch.mock.calls[0]?.[1] as RequestInit).headers as Headers).get('last-event-id')
+    ).toBe('seed-0');
+  });
+
+  it('可重试 5xx 走 onRetry 而非 onError', async () => {
+    const onError = vi.fn();
+    const onRetry = vi.fn();
+    const fetch = createFetchSequence([new Response(null, { status: 500 })]);
+    const sse = createSseClient({ fetch });
+
+    const subscription = sse('/events', { onError, onRetry, reconnect: true });
+    await vi.waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
+    expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ reason: 'error', attempt: 1 }));
+    expect(onError).not.toHaveBeenCalled();
+    subscription.close();
+  });
+
+  it('maxRetries 耗尽后补发终态 onError', async () => {
+    const onError = vi.fn();
+    const onClose = vi.fn();
+    const fetch = vi.fn(async () => new Response(null, { status: 500 }));
+    const sse = createSseClient({
+      fetch,
+      setTimeout: (callback) => {
+        callback();
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: vi.fn(),
+    });
+
+    sse('/events', { onError, onClose, reconnect: true, maxRetries: 1 });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('max-retries'));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'SSE request failed with status 500' })
+    );
   });
 });

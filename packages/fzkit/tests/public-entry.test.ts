@@ -16,6 +16,8 @@ import type {
   SseError,
   SseEvent,
   SseOptions,
+  SseRetryInfo,
+  SseRetryReason,
   SseSubscription,
 } from '../src/http-client';
 
@@ -34,6 +36,8 @@ type PublicHttpClientTypes = [
   SseError,
   SseEvent,
   SseOptions,
+  SseRetryInfo,
+  SseRetryReason,
   SseSubscription,
 ];
 

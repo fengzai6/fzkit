@@ -1,5 +1,5 @@
 import { createParser } from 'eventsource-parser';
-import type { SseOptions, SseSubscription } from './types';
+import type { SseOptions, SseRetryReason, SseSubscription } from './types';
 import { assertReplayableBody, createSseError, getReconnectDelay, resolveSseUrl } from './utils';
 
 export type SseUnauthorizedDecision =
@@ -45,6 +45,9 @@ export interface SsePreparedRequest {
   terminalError?: unknown;
 }
 
+/** 服务端 retry: 提示的上限，避免荒谬值导致永久失联 */
+const MAX_SERVER_RETRY_MS = 300_000;
+
 const discardBody = (response: Response) => {
   try {
     void response.body?.cancel();
@@ -63,15 +66,36 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     let closeCalled = false;
     let activeController: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let idleTriggered = false;
 
-    let lastEventId: string | undefined;
+    let lastEventId: string | undefined = options.lastEventId;
     let retries = 0;
+    let lastError: unknown;
+    let serverRetryMs: number | undefined;
     let usedToken = '';
     let explicitAuthorization = false;
     let skipRefresh = false;
     let recoveryToken: string | undefined;
 
     const authSession = dependencies.createAuthSession?.();
+
+    const clearIdleTimer = () => {
+      if (idleTimer) {
+        (dependencies.clearTimeout ?? clearTimeout)(idleTimer);
+        idleTimer = undefined;
+      }
+    };
+
+    const armIdleTimer = () => {
+      clearIdleTimer();
+      if (options.idleTimeoutMs && options.idleTimeoutMs > 0) {
+        idleTimer = (dependencies.setTimeout ?? setTimeout)(() => {
+          idleTriggered = true;
+          activeController?.abort();
+        }, options.idleTimeoutMs);
+      }
+    };
 
     const close = (
       reason: 'manual' | 'signal' | 'error' | 'reconnect-disabled' | 'max-retries'
@@ -81,6 +105,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       closed = true;
       activeController?.abort();
       if (timer) (dependencies.clearTimeout ?? clearTimeout)(timer);
+      clearIdleTimer();
       try {
         void options.onClose?.(reason);
       } catch {}
@@ -99,12 +124,28 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       } catch {}
     };
 
-    const schedule = () => {
+    const notifyRetry = (info: { attempt: number; delayMs: number; reason: SseRetryReason }) => {
+      try {
+        const result = options.onRetry?.(info);
+        if (result && typeof result.then === 'function') void result.catch(() => {});
+      } catch {}
+    };
+
+    const schedule = (reason: SseRetryReason, error?: unknown) => {
       if (closed) return;
-      if (!reconnect) return close('reconnect-disabled');
-      if (options.maxRetries !== undefined && retries >= options.maxRetries)
+      if (error !== undefined) lastError = error;
+      if (!reconnect) {
+        if (error !== undefined) reportError(error);
+        return close('reconnect-disabled');
+      }
+      if (options.maxRetries !== undefined && retries >= options.maxRetries) {
+        if (lastError !== undefined) reportError(lastError);
         return close('max-retries');
-      const delay = getReconnectDelay(retries++);
+      }
+      const backoff = getReconnectDelay(retries);
+      const delay = Math.min(Math.max(backoff, serverRetryMs ?? 0), MAX_SERVER_RETRY_MS);
+      retries++;
+      notifyRetry({ attempt: retries, delayMs: delay, reason });
       timer = (dependencies.setTimeout ?? setTimeout)(() => void connect(), delay);
     };
 
@@ -115,6 +156,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       if (closed) return;
       activeController = new AbortController();
       let preparing = true;
+      idleTriggered = false;
       const pendingRecoveryToken = recoveryToken;
       recoveryToken = undefined;
 
@@ -173,7 +215,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
             recoveryToken = decision.token;
             return void connect();
           }
-          if (decision.type === 'transient') return schedule();
+          if (decision.type === 'transient') return schedule('transient');
           if (!closed) {
             reportError(
               new Error(`SSE request failed with status ${response.status}`),
@@ -184,12 +226,18 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         }
 
         if (!response.ok) {
+          discardBody(response);
+          if (response.status === 429 || response.status >= 500) {
+            return schedule(
+              'error',
+              new Error(`SSE request failed with status ${response.status}`)
+            );
+          }
           reportError(
             new Error(`SSE request failed with status ${response.status}`),
             response.status
           );
-          discardBody(response);
-          return response.status === 429 || response.status >= 500 ? schedule() : close('error');
+          return close('error');
         }
 
         if (
@@ -227,25 +275,32 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
               });
               if (result && typeof result.then === 'function') void result.catch(() => {});
               retries = 0;
+              lastError = undefined;
             } catch (error) {
               fatal = error;
             }
+          },
+          onRetry(retry) {
+            serverRetryMs = retry;
           },
           onError(error) {
             fatal = error;
           },
         });
 
+        armIdleTimer();
         try {
           while (!closed && !fatal) {
             const { done, value } = await reader.read();
             if (done) break;
             parser.feed(decoder.decode(value, { stream: true }));
+            armIdleTimer();
           }
           // flush 尾部多字节字符，避免跨 chunk 截断丢失
           const tail = decoder.decode();
           if (tail) parser.feed(tail);
         } finally {
+          clearIdleTimer();
           try {
             await reader.cancel();
           } catch {}
@@ -256,16 +311,21 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           return close('error');
         }
 
-        if (!closed) schedule();
+        if (!closed) schedule('eof');
       } catch (error) {
         const isAbort =
           (error instanceof DOMException || error instanceof Error) && error.name === 'AbortError';
-        if (!closed && !isAbort) {
-          reportError(error);
-          // 准备阶段失败（token/headers）不按传输错误重连
-          if (preparing) close('error');
-          else schedule();
+        if (closed) return;
+        if (idleTriggered) {
+          idleTriggered = false;
+          return schedule('idle', new Error('SSE idle timeout exceeded'));
         }
+        if (isAbort) return;
+        if (preparing) {
+          reportError(error);
+          return close('error');
+        }
+        schedule('error', error);
       }
     };
 
@@ -275,6 +335,11 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       void connect();
     }
 
-    return { close: () => close('manual') };
+    return {
+      close: () => close('manual'),
+      get lastEventId() {
+        return lastEventId;
+      },
+    };
   };
 };

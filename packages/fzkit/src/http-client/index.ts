@@ -10,4 +10,11 @@ export type {
   RetryPolicy,
 } from './types/http-client-options';
 export { SseError } from './sse/types';
-export type { SseCloseReason, SseEvent, SseOptions, SseSubscription } from './sse/types';
+export type {
+  SseCloseReason,
+  SseEvent,
+  SseOptions,
+  SseRetryInfo,
+  SseRetryReason,
+  SseSubscription,
+} from './sse/types';
