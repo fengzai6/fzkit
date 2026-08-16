@@ -151,6 +151,8 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       }
     };
 
+    const abortSubscription = () => close('signal');
+
     const close = (reason: SseCloseReason) => {
       if (closeCalled) return;
       closeCalled = true;
@@ -162,12 +164,12 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       }
       clearIdleTimer(activeAttempt);
       clearConnectTimer(activeAttempt);
+      // 释放订阅级 signal 监听：共享长生命周期 signal 下避免监听器累积
+      options.signal?.removeEventListener('abort', abortSubscription);
       try {
         void options.onClose?.(reason);
       } catch {}
     };
-
-    const abortSubscription = () => close('signal');
 
     const reportError = (error: unknown, status?: number) => {
       const sseError = createSseError(error instanceof Error ? error.message : String(error), {
@@ -205,7 +207,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       let delay: number;
       try {
         const rawDelay = options.retryDelay
-          ? options.retryDelay({ retries, reason, serverRetryMs })
+          ? options.retryDelay({ attempt: retries + 1, reason, serverRetryMs })
           : resolveReconnectDelay(reason, retries, serverRetryMs);
         // 与 HTTP retryPolicy 对齐：非有限 / 非正数 delay 归一为 0，避免 timer 异常
         delay =
@@ -272,13 +274,20 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           headers.set('content-type', 'application/json');
         }
 
-        const baseURL =
-          typeof dependencies.baseURL === 'function'
-            ? dependencies.baseURL()
-            : dependencies.baseURL;
-        const finalUrl = dependencies.resolveUrl
-          ? dependencies.resolveUrl(url, options)
-          : resolveSseUrl(url, baseURL);
+        // 配置级错误（非法 baseURL / resolveUrl 失败）不会因重连自愈：终态关闭
+        let finalUrl: string;
+        try {
+          const baseURL =
+            typeof dependencies.baseURL === 'function'
+              ? dependencies.baseURL()
+              : dependencies.baseURL;
+          finalUrl = dependencies.resolveUrl
+            ? dependencies.resolveUrl(url, options)
+            : resolveSseUrl(url, baseURL);
+        } catch (urlError) {
+          reportError(urlError);
+          return close('error');
+        }
         activeUrl = finalUrl;
 
         armConnectTimer(attempt);
@@ -298,7 +307,8 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         });
         clearConnectTimer(attempt);
 
-        usedToken = dependencies.getUsedToken?.(headers) ?? usedToken;
+        // 每次连接重新提取当前请求实际携带的 token；未携带时清空，不跨连接残留
+        usedToken = dependencies.getUsedToken?.(headers) ?? '';
 
         if (isUnauthorized(response.status) && authSession) {
           const decision = await authSession.onUnauthorized({

@@ -76,10 +76,11 @@ export interface SseOptions {
   /**
    * 自定义重连延迟（ms）。缺省为指数退避（1s ~ 30s），
    * eof/idle 时优先服务端 retry: 提示、error/transient 只用退避。
+   * attempt 为 1-based 连续失败次数，与 onRetry 的 attempt 一致；
    * 返回非有限数 / 非正数按 0 处理；抛错视为订阅终态失败（onError + 关闭）。
    */
   retryDelay?: (info: {
-    retries: number;
+    attempt: number;
     reason: SseRetryReason;
     serverRetryMs?: number;
   }) => number;

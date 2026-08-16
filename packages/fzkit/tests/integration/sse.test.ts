@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
 import type { SseSubscription } from '../../src/http-client';
 import { createSseClient } from '../../src/http-client/sse/create-sse-client';
-import { createFetchSequence, createSseResponse } from '../test-utils/sse-test-utils';
+import {
+  createFetchSequence,
+  createSseResponse,
+  createSseResponseBytes,
+} from '../test-utils/sse-test-utils';
 
 describe('SSE subscription', () => {
   it('createHttpClient 暴露 sse 订阅方法', () => {
@@ -713,7 +717,7 @@ describe('SSE subscription', () => {
 
     const subscription = sse('/events', {
       onRetry,
-      retryDelay: ({ retries }) => (retries === 0 ? 50 : -5),
+      retryDelay: ({ attempt }) => (attempt === 1 ? 50 : -5),
       maxRetries: 2,
     });
     await vi.waitFor(() => expect(scheduled).toHaveLength(1));
@@ -855,5 +859,185 @@ describe('SSE subscription', () => {
     const secondInit = fetch.mock.calls[1]?.[1] as RequestInit;
     expect(secondInit.body).toBe('raw payload');
     expect((secondInit.headers as Headers).get('content-type')).toBeNull();
+  });
+
+  it('POST body 在重连时被完整重放', async () => {
+    const fetch = createFetchSequence([createSseResponse([]), createSseResponse([])]);
+    const scheduled: Array<() => void> = [];
+    const sse = createSseClient({
+      fetch,
+      setTimeout: (callback) => {
+        scheduled.push(callback);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: vi.fn(),
+    });
+
+    const subscription = sse('/events', { method: 'POST', body: 'payload' });
+    await vi.waitFor(() => expect(scheduled).toHaveLength(1));
+    scheduled[0]?.();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect((fetch.mock.calls[0]?.[1] as RequestInit).body).toBe('payload');
+    expect((fetch.mock.calls[1]?.[1] as RequestInit).body).toBe('payload');
+    subscription.close();
+  });
+
+  it('json 请求体在重连时保持序列化结果与 content-type', async () => {
+    const fetch = createFetchSequence([createSseResponse([]), createSseResponse([])]);
+    const scheduled: Array<() => void> = [];
+    const sse = createSseClient({
+      fetch,
+      setTimeout: (callback) => {
+        scheduled.push(callback);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: vi.fn(),
+    });
+
+    const subscription = sse('/events', { json: { q: 'hi' } });
+    await vi.waitFor(() => expect(scheduled).toHaveLength(1));
+    scheduled[0]?.();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    for (const call of fetch.mock.calls) {
+      const init = call?.[1] as RequestInit;
+      expect(init.body).toBe('{"q":"hi"}');
+      expect((init.headers as Headers).get('content-type')).toBe('application/json');
+    }
+    subscription.close();
+  });
+
+  it('retrying 阶段 signal 取消：清理重连计时器并只关闭一次', async () => {
+    const controller = new AbortController();
+    const fetch = vi.fn(async () => new Response(null, { status: 500 }));
+    const clearTimeoutSpy = vi.fn();
+    const onClose = vi.fn();
+    const onError = vi.fn();
+    const sse = createSseClient({
+      fetch,
+      setTimeout: () => 42 as unknown as ReturnType<typeof setTimeout>,
+      clearTimeout: clearTimeoutSpy,
+    });
+
+    sse('/events', { signal: controller.signal, onClose, onError });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('signal'));
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(42 as unknown as ReturnType<typeof setTimeout>);
+    expect(onError).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('鉴权 transient 失败走 onRetry(reason=transient) 而非终态', async () => {
+    const refreshAccessToken = vi.fn(async () => {
+      throw new Error('refresh network error');
+    });
+    const onRetry = vi.fn();
+    const fetch = createFetchSequence([new Response(null, { status: 401 })]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.test' },
+      getAccessToken: async () => 'old-token',
+      refreshAccessToken,
+    });
+
+    http.sse('/events', { fetch, onRetry });
+    await vi.waitFor(() =>
+      expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ reason: 'transient' }))
+    );
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('retryDelay 收到 1-based attempt 与当前连接的服务端 retry 提示', async () => {
+    const fetch = createFetchSequence([createSseResponse(['retry: 5000\n\n'])]);
+    const seen: Array<{ attempt: number; reason: string; serverRetryMs?: number }> = [];
+    const scheduled: Array<{ callback: () => void; delay: number }> = [];
+    const sse = createSseClient({
+      fetch,
+      setTimeout: (callback, delay) => {
+        scheduled.push({ callback, delay });
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: vi.fn(),
+    });
+
+    const subscription = sse('/events', {
+      retryDelay: (info) => {
+        seen.push(info);
+        return 50;
+      },
+    });
+    await vi.waitFor(() => expect(scheduled).toHaveLength(1));
+    expect(seen[0]).toEqual({ attempt: 1, reason: 'eof', serverRetryMs: 5000 });
+    expect(scheduled[0]?.delay).toBe(50);
+    subscription.close();
+  });
+
+  it('withCredentials 映射为 fetch credentials: include', async () => {
+    const fetch = createFetchSequence([createSseResponse([])]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.test', withCredentials: true },
+      getAccessToken: async () => 'token',
+    });
+
+    http.sse('/events', { fetch, reconnect: false });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect((fetch.mock.calls[0]?.[1] as RequestInit).credentials).toBe('include');
+  });
+
+  it('多字节字符跨 chunk 拆分时 tail flush 不丢字符', async () => {
+    // '中文' 的 UTF-8 字节在第一个汉字中间拆开
+    const full = new TextEncoder().encode('data: 中文\n\n');
+    const splitAt = new TextEncoder().encode('data: ').length + 1;
+    const chunks = [full.slice(0, splitAt), full.slice(splitAt)];
+    const fetch = vi.fn(async () => createSseResponseBytes(chunks));
+    const onMessage = vi.fn();
+    const sse = createSseClient({ fetch });
+
+    sse('/events', { reconnect: false, onMessage });
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(1));
+    expect(onMessage).toHaveBeenCalledWith({ event: 'message', data: '中文' });
+  });
+
+  it('受控 Fetch 字段透传（cache/redirect/mode/referrer/referrerPolicy/keepalive）', async () => {
+    const fetch = createFetchSequence([createSseResponse([])]);
+    const sse = createSseClient({ fetch });
+
+    sse('/events', {
+      reconnect: false,
+      cache: 'no-store',
+      redirect: 'manual',
+      mode: 'cors',
+      referrer: 'https://ref.test',
+      referrerPolicy: 'no-referrer',
+      keepalive: true,
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(fetch.mock.calls[0]?.[1]).toMatchObject({
+      cache: 'no-store',
+      redirect: 'manual',
+      mode: 'cors',
+      referrer: 'https://ref.test',
+      referrerPolicy: 'no-referrer',
+      keepalive: true,
+    });
+  });
+
+  it('URL 解析失败（resolveUrl 抛错）终态关闭而非无限重连', async () => {
+    const onError = vi.fn();
+    const onClose = vi.fn();
+    const onRetry = vi.fn();
+    const fetch = vi.fn(async () => createSseResponse([]));
+    const sse = createSseClient({
+      fetch,
+      resolveUrl: () => {
+        throw new Error('invalid url');
+      },
+    });
+
+    sse('/events', { onError, onClose, onRetry });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'invalid url' }));
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
