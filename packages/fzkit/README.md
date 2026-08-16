@@ -424,22 +424,55 @@ await http.post('/auth/login', body);
 
 `createHttpClient()` 返回的实例提供 `http.sse()`。它使用 Fetch 与 ReadableStream，不经过 Axios 的 adapter、interceptor、retry、dedupe 或响应转换链路。
 
+### 最常用：会话感知的流式请求
+
 ```ts
-const subscription = http.sse('/events', {
+const http = createHttpClient({
+  axiosConfig: { baseURL: 'https://api.example.com/v1' },
+  getAccessToken: () => store.token,
+  refreshAccessToken: () => refreshToken(),           // 401 自动恢复后用新 token 重连
+  headersProvider: () => ({ 'x-device-id': deviceId }),
+  onAuthFailure: () => logout(),
+  onError: (error, { type }) => console.error(type, error), // 鉴权终态错误走客户端级 onError
+});
+
+const sub = http.sse('/chat/stream', {
   method: 'POST',
-  body: JSON.stringify({ conversationId }),
-  headers: { 'content-type': 'application/json' },
-  params: { conversationId }, // 按 axios 语义序列化，与 http.get 同端点规则
-  onMessage(event) {
-    console.log(event.event, event.data);
+  json: { model, messages },        // 自动 JSON.stringify 并补 application/json
+  params: { conversationId },       // → /chat/stream?conversationId=…（axios 序列化语义）
+
+  lastEventId: savedCursor,         // 断点续传：每次（重）连都带 Last-Event-ID
+  connectTimeoutMs: 10_000,         // 建连超时 → 可恢复重连
+  idleTimeoutMs: 60_000,            // open 后 60s 无字节 → 判定断线重连
+  maxRetries: 10,                   // 收到消息会归零重试计数
+
+  onOpen: (response) => {
+    console.log(response.status, sub.state); // sub.state === 'open'
+  },
+  onMessage({ event, data }) {
+    if (event === 'delta') render(data);
+    else if (event === 'done') sub.close();
+  },
+  onRetry({ attempt, delayMs, reason }) {
+    console.log(`${reason}，${delayMs}ms 后第 ${attempt} 次重连`);
+    if (attempt > 5) sub.close();   // 在 onRetry 内调用 close() 可中止本次重连
+  },
+  onError(error) {
+    console.error(error.message, error.status, error.url); // SseError 带 url/status
+  },
+  onClose(reason) {
+    if (reason === 'error') showToast('流已断开');
   },
 });
 
-subscription.close();
+sub.state;        // 'connecting' | 'open' | 'retrying' | 'closed'（连接状态指示）
+sub.lastEventId;  // 最新确认游标，可持久化
+sub.close();      // 手动关闭：onClose 收到 'manual'，只触发一次
 ```
 
 - 支持 `GET`、`POST`、`params`（axios 序列化语义）和受控的 Fetch 字段；现代浏览器可直接使用，Node.js 18+ 内置 fetch 可直接使用，更早版本需注入兼容的 `fetch`。
-- 订阅对象提供 `state`（`connecting` / `open` / `retrying` / `closed`），可用于连接状态指示；在 `onRetry` 回调内调用 `close()` 可中止本次重连。
+- `body` 走 fetch 原生语义（字符串 / Blob 等，不经过 axios 转换链）；对象用 `json` 快捷选项自动序列化，显式 `body` 与 `content-type` 优先。
+- 订阅对象提供 `state`，可用于连接状态指示；在 `onRetry` 回调内调用 `close()` 可中止本次重连。
 - 每次连接都会重新读取主会话 token 与 `headersProvider`；显式 `Authorization` 和 `skipRefreshUrls` 与 HTTP 请求一样隔离 refresh / `onAuthFailure`。
 - 默认在网络异常、EOF、429、5xx 后指数退避重连（1s ~ 30s）；`reconnect: false` 关闭传输重连，`maxRetries` 限制重试次数，`retryDelay` 可完全定制延迟（抛错视为终态失败）。
 - 服务端 `retry:` 提示约束 EOF 与空闲超时后的重连时机（缺失时退回指数退避）；网络错误类重连不受提示抬升延迟。

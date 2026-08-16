@@ -44,7 +44,13 @@ export interface SseSubscription {
 
 export interface SseOptions {
   method?: 'GET' | 'POST';
+  /** 走 fetch 原生语义（不经过 axios 转换链）；对象请改用 json 快捷选项 */
   body?: BodyInit | null;
+  /**
+   * 快捷 JSON 请求体：自动 JSON.stringify 作为 body，并在调用方未显式提供
+   * content-type 时默认补 `application/json`。显式 body 优先于 json。
+   */
+  json?: unknown;
   headers?: HeadersInit;
   credentials?: RequestCredentials;
   cache?: RequestCache;

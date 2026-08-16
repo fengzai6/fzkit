@@ -821,4 +821,39 @@ describe('SSE subscription', () => {
     subscription.close();
     expect(subscription.state).toBe('closed');
   });
+
+  it('json 快捷选项：自动序列化 body 并默认补 application/json', async () => {
+    const fetch = createFetchSequence([createSseResponse([])]);
+    const sse = createSseClient({ fetch });
+
+    sse('/events', { json: { a: 1, b: 'two' }, reconnect: false });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const init = fetch.mock.calls[0]?.[1] as RequestInit;
+    expect(init.body).toBe('{"a":1,"b":"two"}');
+    expect((init.headers as Headers).get('content-type')).toBe('application/json');
+  });
+
+  it('json 快捷选项：调用方 content-type 优先，显式 body 优先于 json', async () => {
+    const fetch = createFetchSequence([createSseResponse([])]);
+    const sse = createSseClient({ fetch });
+
+    sse('/a', {
+      json: { x: 1 },
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      reconnect: false,
+      fetch: undefined,
+    });
+    sse('/b', { body: 'raw payload', json: { ignored: true }, reconnect: false });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+    const firstInit = fetch.mock.calls[0]?.[1] as RequestInit;
+    expect(firstInit.body).toBe('{"x":1}');
+    expect((firstInit.headers as Headers).get('content-type')).toBe(
+      'application/json; charset=utf-8'
+    );
+
+    const secondInit = fetch.mock.calls[1]?.[1] as RequestInit;
+    expect(secondInit.body).toBe('raw payload');
+    expect((secondInit.headers as Headers).get('content-type')).toBeNull();
+  });
 });

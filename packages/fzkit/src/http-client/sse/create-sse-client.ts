@@ -265,6 +265,13 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           if (lastEventId !== undefined) headers.set('Last-Event-ID', lastEventId);
         }
 
+        // json 快捷选项：body 未显式提供时序列化；content-type 由调用方优先
+        const jsonBody = options.body == null && options.json !== undefined;
+        const requestBody = options.body ?? (jsonBody ? JSON.stringify(options.json) : undefined);
+        if (jsonBody && !headers.has('content-type')) {
+          headers.set('content-type', 'application/json');
+        }
+
         const baseURL =
           typeof dependencies.baseURL === 'function'
             ? dependencies.baseURL()
@@ -277,7 +284,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         armConnectTimer(attempt);
         const response = await fetchImplementation(finalUrl, {
           method,
-          body: options.body,
+          body: requestBody,
           headers,
           signal: attempt.controller.signal,
           credentials: options.credentials ?? dependencies.defaultCredentials,
