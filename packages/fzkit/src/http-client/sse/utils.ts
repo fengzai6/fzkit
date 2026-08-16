@@ -82,5 +82,5 @@ export const resolveReconnectDelay = (
 
 export const createSseError = (
   message: string,
-  options: { cause?: unknown; status?: number } = {}
+  options: { cause?: unknown; status?: number; url?: string } = {}
 ): SseError => new SseError(message, options);

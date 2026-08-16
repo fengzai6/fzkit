@@ -16,5 +16,6 @@ export type {
   SseOptions,
   SseRetryInfo,
   SseRetryReason,
+  SseState,
   SseSubscription,
 } from './sse/types';

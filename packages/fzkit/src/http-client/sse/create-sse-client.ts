@@ -1,5 +1,11 @@
 import { createParser } from 'eventsource-parser';
-import type { SseCloseReason, SseOptions, SseRetryReason, SseSubscription } from './types';
+import type {
+  SseCloseReason,
+  SseOptions,
+  SseRetryReason,
+  SseState,
+  SseSubscription,
+} from './types';
 import {
   assertReplayableBody,
   createSseError,
@@ -39,6 +45,11 @@ export interface CreateSseClientDependencies {
   ) => Promise<SsePreparedRequest> | SsePreparedRequest;
   /** 每次订阅创建独立鉴权会话，内部持有该订阅的鉴权恢复状态 */
   createAuthSession?: () => SseAuthSession;
+  /**
+   * 自定义最终 URL 解析（集成层注入 axios 语义，含 params 序列化与 baseURL 拼接）。
+   * 缺省用 baseURL 拼接（与 axios combineURLs 一致）。返回的 URL 也会写入 SseError.url。
+   */
+  resolveUrl?: (url: string, options: SseOptions) => string;
   getUsedToken?: (headers: Headers) => string;
   setTimeout?: (callback: () => void, delay: number) => ReturnType<typeof setTimeout>;
   clearTimeout?: (timer: ReturnType<typeof setTimeout>) => void;
@@ -65,7 +76,7 @@ const discardBody = (response: Response) => {
  * - retrying：等待重连计时器
  * - closed：终态，不再有任何连接/计时器动作
  */
-type LifecycleState = 'connecting' | 'open' | 'retrying' | 'closed';
+type LifecycleState = SseState;
 
 /** 单次连接尝试的上下文：随连接结束销毁，避免闭包级临时变量跨连接互相污染 */
 interface ConnectionAttempt {
@@ -73,6 +84,8 @@ interface ConnectionAttempt {
   preparing: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
   idleTriggered: boolean;
+  connectTimer?: ReturnType<typeof setTimeout>;
+  connectTimeoutTriggered: boolean;
   explicitAuthorization: boolean;
   skipRefresh: boolean;
 }
@@ -91,10 +104,12 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     let lastEventId: string | undefined = options.lastEventId;
     let retries = 0;
     let lastError: unknown;
+    let lastErrorStatus: number | undefined;
     let serverRetryMs: number | undefined;
     let usedToken = '';
     let timer: ReturnType<typeof setTimeout> | undefined;
     let activeAttempt: ConnectionAttempt | undefined;
+    let activeUrl: string | undefined;
 
     const authSession = dependencies.createAuthSession?.();
 
@@ -119,6 +134,23 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       }
     };
 
+    const clearConnectTimer = (attempt: ConnectionAttempt | undefined) => {
+      if (attempt?.connectTimer) {
+        (dependencies.clearTimeout ?? clearTimeout)(attempt.connectTimer);
+        attempt.connectTimer = undefined;
+      }
+    };
+
+    const armConnectTimer = (attempt: ConnectionAttempt) => {
+      clearConnectTimer(attempt);
+      if (options.connectTimeoutMs && options.connectTimeoutMs > 0) {
+        attempt.connectTimer = (dependencies.setTimeout ?? setTimeout)(() => {
+          attempt.connectTimeoutTriggered = true;
+          attempt.controller.abort();
+        }, options.connectTimeoutMs);
+      }
+    };
+
     const close = (reason: SseCloseReason) => {
       if (closeCalled) return;
       closeCalled = true;
@@ -129,6 +161,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         timer = undefined;
       }
       clearIdleTimer(activeAttempt);
+      clearConnectTimer(activeAttempt);
       try {
         void options.onClose?.(reason);
       } catch {}
@@ -140,6 +173,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       const sseError = createSseError(error instanceof Error ? error.message : String(error), {
         cause: error,
         status,
+        url: activeUrl,
       });
       try {
         const result = options.onError?.(sseError);
@@ -154,20 +188,38 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       } catch {}
     };
 
-    const schedule = (reason: SseRetryReason, error?: unknown) => {
+    const schedule = (reason: SseRetryReason, error?: unknown, status?: number) => {
       if (state === 'closed') return;
-      if (error !== undefined) lastError = error;
+      if (error !== undefined) {
+        lastError = error;
+        lastErrorStatus = status;
+      }
       if (!reconnect) {
         if (error !== undefined) reportError(error);
         return close('reconnect-disabled');
       }
       if (options.maxRetries !== undefined && retries >= options.maxRetries) {
-        if (lastError !== undefined) reportError(lastError);
+        if (lastError !== undefined) reportError(lastError, lastErrorStatus);
         return close('max-retries');
       }
-      const delay = resolveReconnectDelay(reason, retries, serverRetryMs);
+      let delay: number;
+      try {
+        const rawDelay = options.retryDelay
+          ? options.retryDelay({ retries, reason, serverRetryMs })
+          : resolveReconnectDelay(reason, retries, serverRetryMs);
+        // 与 HTTP retryPolicy 对齐：非有限 / 非正数 delay 归一为 0，避免 timer 异常
+        delay =
+          typeof rawDelay === 'number' && Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 0;
+      } catch (policyError) {
+        // retryDelay 编程错误：停止重试并进入终态 onError，与 HTTP 路径策略错误语义一致
+        reportError(policyError);
+        return close('error');
+      }
       retries++;
       notifyRetry({ attempt: retries, delayMs: delay, reason });
+      // onRetry 内允许调用 close() 中止本次重连：close 会改状态并清理，
+      // 这里必须重新检查，避免 state 被覆盖回 retrying 导致订阅"复活"
+      if (isClosed()) return;
       state = 'retrying';
       timer = (dependencies.setTimeout ?? setTimeout)(() => void connect(), delay);
     };
@@ -182,6 +234,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         controller: new AbortController(),
         preparing: true,
         idleTriggered: false,
+        connectTimeoutTriggered: false,
         explicitAuthorization: false,
         skipRefresh: false,
       };
@@ -216,7 +269,13 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           typeof dependencies.baseURL === 'function'
             ? dependencies.baseURL()
             : dependencies.baseURL;
-        const response = await fetchImplementation(resolveSseUrl(url, baseURL), {
+        const finalUrl = dependencies.resolveUrl
+          ? dependencies.resolveUrl(url, options)
+          : resolveSseUrl(url, baseURL);
+        activeUrl = finalUrl;
+
+        armConnectTimer(attempt);
+        const response = await fetchImplementation(finalUrl, {
           method,
           body: options.body,
           headers,
@@ -230,6 +289,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           integrity: options.integrity,
           keepalive: options.keepalive,
         });
+        clearConnectTimer(attempt);
 
         usedToken = dependencies.getUsedToken?.(headers) ?? usedToken;
 
@@ -259,7 +319,8 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           if (response.status === 429 || response.status >= 500) {
             return schedule(
               'error',
-              new Error(`SSE request failed with status ${response.status}`)
+              new Error(`SSE request failed with status ${response.status}`),
+              response.status
             );
           }
           reportError(
@@ -305,6 +366,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
             // 连接健康度按事件到达归零，与处理器是否成功无关
             retries = 0;
             lastError = undefined;
+            lastErrorStatus = undefined;
             try {
               const result = options.onMessage?.({
                 id: event.id,
@@ -354,10 +416,15 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
 
         if (!isClosed()) schedule('eof');
       } catch (error) {
+        clearConnectTimer(attempt);
         if (isClosed()) return;
         if (attempt.idleTriggered) {
           attempt.idleTriggered = false;
           return schedule('idle', new Error('SSE idle timeout exceeded'));
+        }
+        if (attempt.connectTimeoutTriggered) {
+          attempt.connectTimeoutTriggered = false;
+          return schedule('error', new Error('SSE connect timeout exceeded'));
         }
         if (attempt.preparing) {
           reportError(error);
@@ -379,6 +446,9 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       close: () => close('manual'),
       get lastEventId() {
         return lastEventId;
+      },
+      get state() {
+        return state;
       },
     };
   };

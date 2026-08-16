@@ -8,23 +8,29 @@ export interface SseEvent {
 
 export type SseCloseReason = 'manual' | 'signal' | 'error' | 'reconnect-disabled' | 'max-retries';
 
+/** 订阅生命周期状态（connecting / open / retrying / closed） */
+export type SseState = 'connecting' | 'open' | 'retrying' | 'closed';
+
 export type SseRetryReason = 'error' | 'eof' | 'idle' | 'transient';
 
 export interface SseRetryInfo {
   /** 连续失败次数（收到消息后归零），从 1 起 */
   attempt: number;
-  /** 本次重连前的等待时长（ms）：eof/idle 优先服务端 retry: 提示，error/transient 走指数退避 */
+  /** 本次重连前的等待时长（ms）：默认 eof/idle 优先服务端 retry: 提示、error/transient 走指数退避，可由 retryDelay 定制 */
   delayMs: number;
   reason: SseRetryReason;
 }
 
 export class SseError extends Error {
   readonly status?: number;
+  /** 出错的最终请求地址（已含 baseURL 解析与 params 序列化，若可得） */
+  readonly url?: string;
 
-  constructor(message: string, options: { cause?: unknown; status?: number } = {}) {
+  constructor(message: string, options: { cause?: unknown; status?: number; url?: string } = {}) {
     super(message, { cause: options.cause });
     this.name = 'SseError';
     this.status = options.status;
+    this.url = options.url;
   }
 }
 
@@ -32,6 +38,8 @@ export interface SseSubscription {
   close(): void;
   /** 当前已确认的 Last-Event-ID（服务端事件 id，或 options.lastEventId 播种值） */
   readonly lastEventId: string | undefined;
+  /** 订阅生命周期状态，可用于连接状态指示（如 UI spinner） */
+  readonly state: SseState;
 }
 
 export interface SseOptions {
@@ -55,12 +63,34 @@ export interface SseOptions {
   /** 空闲超时（ms）。默认关闭；任何字节到达都会重置计时，超时视为连接已死并触发重连 */
   idleTimeoutMs?: number;
   /**
+   * 建连超时（ms）。默认关闭；从发起请求到收到响应头之间的上限，
+   * 超时视为可恢复错误并触发重连（区别于 open 后的 idleTimeoutMs）。
+   */
+  connectTimeoutMs?: number;
+  /**
+   * 自定义重连延迟（ms）。缺省为指数退避（1s ~ 30s），
+   * eof/idle 时优先服务端 retry: 提示、error/transient 只用退避。
+   * 返回非有限数 / 非正数按 0 处理；抛错视为订阅终态失败（onError + 关闭）。
+   */
+  retryDelay?: (info: {
+    retries: number;
+    reason: SseRetryReason;
+    serverRetryMs?: number;
+  }) => number;
+  /**
+   * 查询参数。仅经 `http.sse()` 生效（按 axios 序列化语义拼进最终 URL，
+   * 与 `http.get` 同端点规则）；独立 `createSseClient` 需通过 `resolveUrl` 依赖自行处理。
+   */
+  params?: Record<string, unknown>;
+  /**
    * 每条消息的事件处理器（返回 Promise 时不阻塞流读取，也不保证按序完成）。
    * 处理器出错（同步 throw 或异步 rejection）经 onError 上报，但不会终止订阅。
    */
   onMessage?: (event: SseEvent) => void | Promise<void>;
   /**
    * 建连成功后、读取流之前调用，并等待其完成。
+   * 注意：该 Response 的 body 已由订阅内部接管，请勿在 onOpen 中消费
+   * （response.json() / text() 等会破坏流）。
    * 处理器出错（同步 throw 或异步 rejection）视为建连失败：上报 onError 并终态关闭。
    */
   onOpen?: (response: Response) => void | Promise<void>;

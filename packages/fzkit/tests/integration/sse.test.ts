@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
+import type { SseSubscription } from '../../src/http-client';
 import { createSseClient } from '../../src/http-client/sse/create-sse-client';
 import { createFetchSequence, createSseResponse } from '../test-utils/sse-test-utils';
 
@@ -665,5 +666,159 @@ describe('SSE subscription', () => {
       expect.objectContaining({ type: 'request' })
     );
     expect(subscriptionOnError).not.toHaveBeenCalled();
+  });
+
+  it('http.sse 的 params 按 axios 语义序列化进最终 URL', async () => {
+    const fetch = createFetchSequence([createSseResponse([])]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.test/v1' },
+      getAccessToken: async () => 'token',
+    });
+
+    http.sse('/events', { fetch, reconnect: false, params: { a: 1, b: 'two' } });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(fetch.mock.calls[0]?.[0]).toBe('https://api.test/v1/events?a=1&b=two');
+  });
+
+  it('SseError 携带最终请求 URL 便于排障', async () => {
+    const onError = vi.fn();
+    const sse = createSseClient({
+      fetch: vi.fn(async () => new Response(null, { status: 500 })),
+      baseURL: 'https://api.test',
+    });
+
+    sse('/events', { onError, reconnect: true, maxRetries: 0 });
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'SSE request failed with status 500',
+        status: 500,
+        url: 'https://api.test/events',
+      })
+    );
+  });
+
+  it('retryDelay 可定制重连延迟，非有限/非正数归一为 0', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 500 }));
+    const scheduled: Array<{ callback: () => void; delay: number }> = [];
+    const onRetry = vi.fn();
+    const sse = createSseClient({
+      fetch,
+      setTimeout: (callback, delay) => {
+        scheduled.push({ callback, delay });
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: vi.fn(),
+    });
+
+    const subscription = sse('/events', {
+      onRetry,
+      retryDelay: ({ retries }) => (retries === 0 ? 50 : -5),
+      maxRetries: 2,
+    });
+    await vi.waitFor(() => expect(scheduled).toHaveLength(1));
+    expect(scheduled[0]?.delay).toBe(50);
+    scheduled[0]?.callback();
+    await vi.waitFor(() => expect(scheduled).toHaveLength(2));
+    expect(scheduled[1]?.delay).toBe(0);
+    subscription.close();
+  });
+
+  it('retryDelay 抛错视为订阅终态失败：onError + 关闭，不再重连', async () => {
+    const onError = vi.fn();
+    const onClose = vi.fn();
+    const onRetry = vi.fn();
+    const fetch = vi.fn(async () => new Response(null, { status: 500 }));
+    const sse = createSseClient({
+      fetch,
+      setTimeout: () => 1 as unknown as ReturnType<typeof setTimeout>,
+      clearTimeout: vi.fn(),
+    });
+
+    sse('/events', {
+      onError,
+      onClose,
+      onRetry,
+      retryDelay: () => {
+        throw new Error('bad delay policy');
+      },
+    });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'bad delay policy' }));
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it('connectTimeoutMs 在建连挂起时按可恢复错误重连', async () => {
+    // 模拟真实 fetch：signal abort 时 reject
+    const fetch = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('The operation was aborted', 'AbortError')),
+            { once: true }
+          );
+        })
+    );
+    const onRetry = vi.fn();
+    const onClose = vi.fn();
+    const subscription = createSseClient({ fetch })('/events', {
+      connectTimeoutMs: 20,
+      onRetry,
+      onClose,
+    });
+
+    await vi.waitFor(() =>
+      expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ reason: 'error' }))
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    subscription.close();
+  });
+
+  it('connectTimeoutMs 在正常建连时不触发', async () => {
+    const fetch = createFetchSequence([createSseResponse(['data: ok\n\n'])]);
+    const onRetry = vi.fn();
+    const onMessage = vi.fn();
+    const sse = createSseClient({ fetch });
+
+    sse('/events', { connectTimeoutMs: 50, onRetry, onMessage, reconnect: false });
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it('onRetry 内调用 close() 可以中止重连，订阅不会复活', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 500 }));
+    const onClose = vi.fn();
+    let subscription: SseSubscription | undefined;
+    const sse = createSseClient({ fetch });
+
+    subscription = sse('/events', {
+      onRetry: () => subscription?.close(),
+      onClose,
+    });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('manual'));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // 若 close 被覆盖回 retrying，这里会多出 fetch 调用
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('subscription.state 反映生命周期状态', async () => {
+    const fetch = vi.fn(
+      async () =>
+        new Response(new ReadableStream({ start() {} }), {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+    );
+    const sse = createSseClient({ fetch });
+
+    const subscription = sse('/events', { reconnect: false });
+    expect(subscription.state).toBe('connecting');
+    await vi.waitFor(() => expect(subscription.state).toBe('open'));
+    subscription.close();
+    expect(subscription.state).toBe('closed');
   });
 });

@@ -15,6 +15,7 @@ yarn workspace fzkit test:watch
 - 只替换传输层（`adapter`），不伪造 `AxiosInstance` / interceptors
 - 错误对象是真实 `AxiosError`
 - unit 测试不 mock axios 模块，直接验证纯函数
+- SSE 测试例外：SSE 传输层本身不经过 axios，用 `fetch` mock（`test-utils/sse-test-utils.ts`）验证流生命周期与鉴权恢复；鉴权会话装配仍走真实 `createHttpClient`
 - 目标是验证真实行为，而不是“假绿”
 
 测试基建入口：[`test-utils/http-test-server.ts`](./test-utils/http-test-server.ts)
@@ -27,6 +28,7 @@ tests/
 │   ├── error.test.ts
 │   ├── refresh.test.ts
 │   ├── retry-policy.test.ts
+│   ├── sse-utils.test.ts
 │   └── token.test.ts
 ├── integration/          # createHttpClient 行为编排
 │   ├── core.test.ts
@@ -37,9 +39,11 @@ tests/
 │   ├── hooks.test.ts
 │   ├── edge-cases.test.ts
 │   ├── cooldown.test.ts
-│   └── proactive-refresh.test.ts
+│   ├── proactive-refresh.test.ts
+│   └── sse.test.ts       # SSE 订阅生命周期 / 鉴权恢复 / 重连策略（fetch mock）
 ├── test-utils/
-│   └── http-test-server.ts
+│   ├── http-test-server.ts
+│   └── sse-test-utils.ts
 └── README.md
 ```
 
@@ -63,6 +67,7 @@ tests/
 | `edge-cases.test.ts`        | skipRefresh、空 token、refresh 失败语义、回调错误透传等边界 |
 | `cooldown.test.ts`          | refresh 冷却窗口与时间边界                                  |
 | `proactive-refresh.test.ts` | `expiresAt` 驱动的主动刷新                                  |
+| `sse.test.ts`               | SSE 建连/重连/超时/鉴权恢复/回调契约/URL 与 params 语义     |
 
 ## 单元测试
 
@@ -71,6 +76,7 @@ tests/
 | `error.test.ts`        | `normalizeError` / `invokeOnError`                                |
 | `refresh.test.ts`      | `shouldSkipRefresh` / `defaultIsRefreshFailure`                   |
 | `retry-policy.test.ts` | `defaultShouldRetry` / `defaultRetryDelay` / `resolveRetryPolicy` |
+| `sse-utils.test.ts`    | SSE URL 拼接（axios 语义）/ headers 合并 / 重连延迟计算           |
 | `token.test.ts`        | `formatAccessToken` / `normalizeTokenResult`                      |
 
 ## 维护约定

@@ -429,6 +429,7 @@ const subscription = http.sse('/events', {
   method: 'POST',
   body: JSON.stringify({ conversationId }),
   headers: { 'content-type': 'application/json' },
+  params: { conversationId }, // 按 axios 语义序列化，与 http.get 同端点规则
   onMessage(event) {
     console.log(event.event, event.data);
   },
@@ -437,14 +438,46 @@ const subscription = http.sse('/events', {
 subscription.close();
 ```
 
-- 支持 `GET`、`POST` 和受控的 Fetch 字段；现代浏览器可直接使用，Node.js 需调用方传入兼容的 `fetch`。
+- 支持 `GET`、`POST`、`params`（axios 序列化语义）和受控的 Fetch 字段；现代浏览器可直接使用，Node.js 18+ 内置 fetch 可直接使用，更早版本需注入兼容的 `fetch`。
+- 订阅对象提供 `state`（`connecting` / `open` / `retrying` / `closed`），可用于连接状态指示；在 `onRetry` 回调内调用 `close()` 可中止本次重连。
 - 每次连接都会重新读取主会话 token 与 `headersProvider`；显式 `Authorization` 和 `skipRefreshUrls` 与 HTTP 请求一样隔离 refresh / `onAuthFailure`。
-- 默认在网络异常、EOF、429、5xx 后指数退避重连（1s ~ 30s）；`reconnect: false` 可以关闭传输重连。
+- 默认在网络异常、EOF、429、5xx 后指数退避重连（1s ~ 30s）；`reconnect: false` 关闭传输重连，`maxRetries` 限制重试次数，`retryDelay` 可完全定制延迟（抛错视为终态失败）。
 - 服务端 `retry:` 提示约束 EOF 与空闲超时后的重连时机（缺失时退回指数退避）；网络错误类重连不受提示抬升延迟。
+- `connectTimeoutMs` 限制"发起请求到收到响应头"的时长，`idleTimeoutMs` 限制 open 后无字节到达的时长；两者超时都按可恢复错误触发重连。
 - POST 自动重连只支持可重放 body；`ReadableStream` body 必须设置 `reconnect: false`。
 - `onMessage` 接收所有事件；未声明 `event:` 时事件名为 `message`，data 保留原始字符串。
 - `onOpen` / `onMessage` 处理器出错（同步 throw 或异步 rejection）会通过 `onError` 上报；`onOpen` 失败会终态关闭订阅，`onMessage` 失败不会中断流。`onRetry` / `onError` / `onClose` 为通知型回调，内部异常被忽略。
 - 鉴权终态错误（401 无法恢复）与 HTTP 请求一致走客户端级 `onError`（带 `type` 上下文），订阅级 `onError` 不会重复收到；订阅关闭仍会触发 `onClose('error')`。
+- `SseError` 携带 `status` 与最终请求 `url`，便于多订阅场景排障。
+
+### 断点续传
+
+```ts
+const subscription = http.sse('/events', {
+  lastEventId: savedCursor, // 从持久化游标恢复
+  onMessage(event) {
+    if (event.id) saveCursor(event.id); // 或直接读 subscription.lastEventId
+    console.log(event.event, event.data);
+  },
+});
+
+subscription.lastEventId; // 当前已确认的事件 id（服务端 id 或播种值）
+```
+
+每次（重）连都会带上 `Last-Event-ID`，服务端按游标续传。
+
+### 独立使用（零 axios 依赖）
+
+不需要 token 注入 / refresh / dedupe 时可直接用 `fzkit/sse`：
+
+```ts
+import { createSseClient } from 'fzkit/sse';
+
+const sse = createSseClient({ fetch }); // Node.js 需注入 fetch
+const subscription = sse('/events', { onMessage(event) {} });
+```
+
+`prepareHeaders` / `createAuthSession` 依赖可供自行装配鉴权恢复；`resolveUrl` 依赖可注入自定义 URL 解析（含 params 处理）。独立路径下 `params` 不会被自动序列化。
 
 ## 测试
 

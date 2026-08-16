@@ -134,6 +134,14 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     baseURL: () => instance.defaults.baseURL,
     defaultCredentials: instance.defaults.withCredentials === true ? 'include' : undefined,
     defaultHeaders: (method) => getDefaultSseHeaders(method),
+    // 与 axios 完全一致的 URL 语义（combineURLs + params 序列化），
+    // 保证 http.sse('/x', { params }) 与 http.get('/x', { params }) 命中同一端点
+    resolveUrl: (requestUrl, sseOptions) =>
+      axios.getUri({
+        url: requestUrl,
+        baseURL: instance.defaults.baseURL,
+        params: sseOptions.params,
+      }),
     isUnauthorized: (status) => status === resolvedOptions.unauthorizedStatusCode,
     prepareHeaders: async (sseOptions, requestUrl, lastEventId, recoveryToken) => {
       const method = sseOptions.method ?? 'GET';
