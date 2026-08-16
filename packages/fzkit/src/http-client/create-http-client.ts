@@ -4,6 +4,7 @@ import { DEFAULT_MESSAGES, DEFAULT_REQUEST_TIMEOUT_MS, SESSION_RECOVERY_RESULT }
 import { createDedupeAdapter } from './create-dedupe-adapter';
 import { createSessionRecovery } from './create-session-recovery';
 import { createSseClient } from './sse/create-sse-client';
+import type { SseHeadersInit } from './sse/types';
 import { createSseHeaders } from './sse/utils';
 import { DedupeManager } from './dedupe-manager';
 import { resolveHttpClientOptions } from './resolve-http-client-options';
@@ -120,7 +121,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     },
   });
 
-  const getDefaultSseHeaders = (method: 'GET' | 'POST'): HeadersInit => {
+  const getDefaultSseHeaders = (method: 'GET' | 'POST'): SseHeadersInit => {
     const headers = new Headers();
     // axios 用 undefined/null 表示"未设置"（defaults.headers.common 默认就带
     // Content-Type: undefined）。Headers 构造会把 undefined 强转成字符串

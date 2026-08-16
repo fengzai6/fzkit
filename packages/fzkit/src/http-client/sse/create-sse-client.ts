@@ -1,7 +1,9 @@
 import { createParser } from 'eventsource-parser';
 import type {
   SseCloseReason,
+  SseCredentials,
   SseEvent,
+  SseHeadersInit,
   SseOptions,
   SseRetryReason,
   SseState,
@@ -33,8 +35,8 @@ export interface SseAuthSession {
 export interface CreateSseClientDependencies {
   fetch?: typeof fetch;
   baseURL?: string | (() => string | undefined);
-  defaultCredentials?: RequestCredentials;
-  defaultHeaders?: (method: 'GET' | 'POST') => HeadersInit;
+  defaultCredentials?: SseCredentials;
+  defaultHeaders?: (method: 'GET' | 'POST') => SseHeadersInit;
   /** 与 HTTP 客户端 unauthorizedStatusCode 对齐；默认 401 */
   isUnauthorized?: (status: number) => boolean;
   prepareHeaders?: (

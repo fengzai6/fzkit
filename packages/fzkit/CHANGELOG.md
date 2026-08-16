@@ -7,6 +7,7 @@
 ### Fixed
 
 - `http.sse()` 把 axios 默认 headers 里的 `Content-Type: undefined` 强转成字符串 `"undefined"` 发出，并阻止 `json` 选项默认补 `application/json`（消费者端到端验证发现）
+- `fzkit/sse` 类型依赖 DOM lib：纯 Node（`@types/node`）消费者不再需要开启 `lib: ["dom"]`。fetch 透传字段（`body` / `headers` / `credentials` / `cache` / `redirect` / `mode` / `referrerPolicy`）改为从 `typeof fetch` 的 `RequestInit` 结构化提取类型，随消费者环境解析
 
 
 ## [0.2.0] - 2026-08-16

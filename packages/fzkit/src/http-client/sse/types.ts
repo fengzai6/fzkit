@@ -1,5 +1,28 @@
 export type SseFetch = typeof fetch;
 
+/**
+ * 等效于 fetch 的 RequestInit。字段类型一律从 `SseFetch` 结构化提取，
+ * 而不是直接引用 DOM 全局别名（HeadersInit / BodyInit / RequestMode 等）：
+ * 浏览器消费者解析为 DOM 类型，纯 Node（@types/node / undici）消费者解析为
+ * 对应类型，`fzkit/sse` 的声明文件因此不要求消费者开启 `lib: ["dom"]`。
+ */
+type SseRequestInit = NonNullable<Parameters<SseFetch>[1]>;
+
+/** 等效于 RequestInit['body']，随消费者环境的 fetch 类型解析 */
+export type SseBodyInit = SseRequestInit['body'];
+/** 等效于 RequestInit['headers'] */
+export type SseHeadersInit = SseRequestInit['headers'];
+/** 等效于 RequestInit['credentials'] */
+export type SseCredentials = SseRequestInit['credentials'];
+/** 等效于 RequestInit['cache'] */
+export type SseRequestCache = SseRequestInit['cache'];
+/** 等效于 RequestInit['redirect'] */
+export type SseRequestRedirect = SseRequestInit['redirect'];
+/** 等效于 RequestInit['mode'] */
+export type SseRequestMode = SseRequestInit['mode'];
+/** 等效于 RequestInit['referrerPolicy'] */
+export type SseReferrerPolicy = SseRequestInit['referrerPolicy'];
+
 export interface SseEvent {
   id?: string;
   event: string;
@@ -45,21 +68,21 @@ export interface SseSubscription {
 export interface SseOptions {
   method?: 'GET' | 'POST';
   /** 走 fetch 原生语义（不经过 axios 转换链）；对象请改用 json 快捷选项 */
-  body?: BodyInit | null;
+  body?: SseBodyInit | null;
   /**
    * 快捷 JSON 请求体：自动 JSON.stringify 作为 body，并在调用方未显式提供
    * content-type 时默认补 `application/json`。显式 body 优先于 json。
    */
   json?: unknown;
-  headers?: HeadersInit;
-  credentials?: RequestCredentials;
-  cache?: RequestCache;
-  redirect?: RequestRedirect;
-  mode?: RequestMode;
-  referrer?: string;
-  referrerPolicy?: ReferrerPolicy;
-  integrity?: string;
-  keepalive?: boolean;
+  headers?: SseHeadersInit;
+  credentials?: SseCredentials;
+  cache?: SseRequestCache;
+  redirect?: SseRequestRedirect;
+  mode?: SseRequestMode;
+  referrer?: SseRequestInit['referrer'];
+  referrerPolicy?: SseReferrerPolicy;
+  integrity?: SseRequestInit['integrity'];
+  keepalive?: SseRequestInit['keepalive'];
   signal?: AbortSignal | null;
   fetch?: SseFetch;
   reconnect?: boolean;

@@ -15,7 +15,7 @@
 ## P1 - 类型边界与文档
 
 - [ ] 移除 `declare module "axios"` 全局类型扩展（`dedupePolicy` 会污染普通 axios 实例，已验证：普通 `axios.create` 接受该字段），为请求级 `dedupePolicy` 设计仅作用于 `createHttpClient` 产物的类型方案
-- [ ] 解决 `fzkit/sse` 类型依赖 DOM lib 的问题（已验证：纯 Node + `lib: ["es2022"]` 下 `HeadersInit` / `BodyInit` / `RequestMode` 等未定义；暂定文档化要求 `lib: ["dom"]`，或提供自包含类型）
+- [x] 解决 `fzkit/sse` 类型依赖 DOM lib 的问题（改为从 `typeof fetch` 的 RequestInit 结构化提取；已验证纯 Node + `lib: ["es2022"]` 可消费 `fzkit/sse` 与 `fzkit/http-client`）
 - [ ] 增加消费者类型校验与回归测试
 - [ ] 补充最小消费者示例（token 注入 / refresh / 请求级关闭 dedupe），并按真实接入结果补兼容性说明、迁移文档与已知限制
 

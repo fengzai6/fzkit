@@ -1,5 +1,5 @@
 import { SseError } from './types';
-import type { SseRetryReason } from './types';
+import type { SseBodyInit, SseHeadersInit, SseRetryReason } from './types';
 
 /** axios isAbsoluteURL 同款判定：`<scheme>://` 或 `//`（协议相对）视为绝对地址 */
 const isAbsoluteUrl = (url: string): boolean => /^([a-z][a-z\d+\-.]*:)?\/\//i.test(url);
@@ -16,9 +16,9 @@ export const resolveSseUrl = (url: string, baseURL?: string): string => {
 };
 
 export const createSseHeaders = (input: {
-  defaultHeaders?: HeadersInit;
-  optionHeaders?: HeadersInit;
-  providerHeaders?: HeadersInit;
+  defaultHeaders?: SseHeadersInit;
+  optionHeaders?: SseHeadersInit;
+  providerHeaders?: SseHeadersInit;
   authorization?: { name: string; value: string };
   lastEventId?: string;
 }): Headers => {
@@ -44,12 +44,12 @@ export const createSseHeaders = (input: {
   return headers;
 };
 
-export const isReplayableBody = (body: BodyInit | null | undefined): boolean => {
+export const isReplayableBody = (body: SseBodyInit | null | undefined): boolean => {
   return !(typeof ReadableStream !== 'undefined' && body instanceof ReadableStream);
 };
 
 export const assertReplayableBody = (
-  body: BodyInit | null | undefined,
+  body: SseBodyInit | null | undefined,
   reconnect: boolean
 ): void => {
   if (reconnect && !isReplayableBody(body)) {
