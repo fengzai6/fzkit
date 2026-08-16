@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-08-17
+
 ### Changed
 
 - 移除 `declare module "axios"` 全局类型扩展：请求级 `dedupePolicy` 改由 `createHttpClient` 实例专属配置类型 `FzkitAxiosRequestConfig` 提供（请求方法 + 函数式调用形态的类型交叉，request 拦截器品牌化且不暴露内部 `__*` 状态），普通 axios 实例不再接受该字段（类型层 breaking，运行时行为不变）
