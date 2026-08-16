@@ -1,7 +1,7 @@
 import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import axios, { AxiosError } from 'axios';
 import type { DedupeManager, SharedPendingEntry } from './dedupe-manager';
-import type { InternalAxiosRequestState } from './types/common';
+import type { FzkitInterceptedRequestConfigWithState } from './types/fzkit-request-config';
 import {
   cloneDeep,
   createCanceledError,
@@ -187,7 +187,7 @@ export const createDedupeAdapter = ({
   return (config) => {
     const method = (config.method ?? 'get').toLowerCase();
     const enabled =
-      (config as InternalAxiosRequestConfig & InternalAxiosRequestState).dedupePolicy?.enabled ??
+      (config as FzkitInterceptedRequestConfigWithState).dedupePolicy?.enabled ??
       clientDedupeEnabled;
 
     if (method !== 'get' || !enabled) {

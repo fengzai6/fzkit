@@ -4,10 +4,26 @@ import type { BusinessResponseResult, ErrorContext, ErrorMessages } from './comm
 import type { AccessTokenResult } from './token';
 import type { AxiosInstance } from 'axios';
 import type { SseOptions, SseSubscription } from '../sse/types';
+import type { FzkitCallable, FzkitInterceptorManagers, FzkitRequestMethods } from './fzkit-request-config';
 
-export interface HttpClientInstance extends AxiosInstance {
-  sse(url: string, options?: SseOptions): SseSubscription;
-}
+export type { RequestDedupePolicy } from './fzkit-request-config';
+
+/**
+ * createHttpClient 的返回类型。
+ *
+ * 通过类型交叉为实例的请求方法补充 FzkitAxiosRequestConfig（请求级 dedupePolicy），
+ * 不通过 declare module 全局扩展 axios：普通 axios 实例不感知该字段。
+ * 带 dedupePolicy 的调用自动命中 FzkitRequestMethods 签名，
+ * 普通配置仍命中 axios 原生签名（原生泛型行为不变）。
+ * interceptors 经 Omit + 品牌化替换（交集无法覆盖已有属性），
+ * 使 request 拦截器回调可读请求级 dedupePolicy；调用签名经 FzkitCallable 补回。
+ */
+export type HttpClientInstance = Omit<AxiosInstance, 'interceptors'> &
+  FzkitCallable &
+  FzkitRequestMethods &
+  FzkitInterceptorManagers & {
+    sse(url: string, options?: SseOptions): SseSubscription;
+  };
 
 /**
  * 请求合并配置。
@@ -28,28 +44,6 @@ export interface DedupePolicy {
    * 循环引用会抛错，避免误合并。
    */
   generateKey?: (config: AxiosRequestConfig) => string;
-}
-
-/**
- * 请求级合并配置。
- * 仅允许覆盖 enabled；generateKey 只能在客户端级配置。
- */
-export interface RequestDedupePolicy {
-  /** 是否启用请求合并。覆盖客户端级 enabled。 */
-  enabled?: boolean;
-}
-
-// 应用内 axios 类型扩展：仅 createHttpClient 实例消费 dedupePolicy。
-// 其他 axios 实例即使出现该字段也无运行时效果。
-declare module 'axios' {
-  interface AxiosRequestConfig {
-    /**
-     * 请求级合并策略。
-     * 仅可覆盖 enabled，不能修改 generateKey。
-     * 仅 createHttpClient 创建的实例生效。
-     */
-    dedupePolicy?: RequestDedupePolicy;
-  }
 }
 
 /**

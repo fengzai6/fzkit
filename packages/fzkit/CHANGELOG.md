@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 移除 `declare module "axios"` 全局类型扩展：请求级 `dedupePolicy` 改由 `createHttpClient` 实例专属配置类型 `FzkitAxiosRequestConfig` 提供（请求方法 + 函数式调用形态的类型交叉，request 拦截器品牌化且不暴露内部 `__*` 状态），普通 axios 实例不再接受该字段（类型层 breaking，运行时行为不变）
+
 ### Fixed
 
 - `http.sse()` 把 axios 默认 headers 里的 `Content-Type: undefined` 强转成字符串 `"undefined"` 发出，并阻止 `json` 选项默认补 `application/json`（消费者端到端验证发现）

@@ -9,6 +9,10 @@ export type {
   RequestDedupePolicy,
   RetryPolicy,
 } from './types/http-client-options';
+export type {
+  FzkitAxiosRequestConfig,
+  FzkitInterceptedRequestConfig,
+} from './types/fzkit-request-config';
 export { SseError } from './sse/types';
 export type {
   SseCloseReason,

@@ -479,12 +479,12 @@ describe('createHttpClient / dedupe adversarial key', () => {
       });
 
       const [first, second] = await Promise.all([
+        // @ts-expect-error 请求级只允许 enabled；这里故意传入观察运行时行为
         http.get('/a', {
-          // @ts-expect-error 请求级只允许 enabled；这里故意传入观察行为
           dedupePolicy: { enabled: true, generateKey: () => 'request-a' },
         }),
+        // @ts-expect-error 同上
         http.get('/b', {
-          // @ts-expect-error 同上
           dedupePolicy: { enabled: true, generateKey: () => 'request-b' },
         }),
       ]);

@@ -57,10 +57,12 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   const clientDedupeEnabled = clientDedupePolicy?.enabled === true;
   const dedupeManager = new DedupeManager(clientDedupePolicy?.generateKey);
 
+  // HttpClientInstance 是类型交叉（含 sse 必选成员），axios.create 的返回类型
+  // 无法直接转换，经 unknown 收窄到工厂返回类型
   const instance = axios.create({
     timeout: DEFAULT_REQUEST_TIMEOUT_MS,
     ...resolvedOptions.axiosConfig,
-  }) as HttpClientInstance;
+  }) as unknown as HttpClientInstance;
 
   // dedupe 放在 adapter 层：覆盖 http() / http.get / http.request 等所有入口。
   // 内部 refresh / retry 仍走 instance.request；失败后 pending 会清理，不会自死锁。

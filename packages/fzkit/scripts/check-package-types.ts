@@ -7,6 +7,9 @@ import {
   type DedupePolicy,
   type ErrorContext,
   type ErrorMessages,
+  type FzkitAxiosRequestConfig,
+  type FzkitInterceptedRequestConfig,
+  type HttpClientInstance,
   type HttpClientOptions,
   type RequestDedupePolicy,
   type RetryPolicy,
@@ -19,6 +22,9 @@ type PublicHttpClientTypes = [
   DedupePolicy,
   ErrorContext,
   ErrorMessages,
+  FzkitAxiosRequestConfig,
+  FzkitInterceptedRequestConfig,
+  HttpClientInstance,
   HttpClientOptions,
   RequestDedupePolicy,
   RetryPolicy,
@@ -28,6 +34,17 @@ const rootFactory: typeof createHttpClient = createHttpClient;
 const refreshManager = new TokenRefreshManager();
 const publicTypes: PublicHttpClientTypes | undefined = undefined;
 
+const instance: HttpClientInstance = createHttpClient({
+  axiosConfig: {},
+  getAccessToken: () => 'token',
+});
+const requestConfig: FzkitAxiosRequestConfig = {
+  url: '/x',
+  dedupePolicy: { enabled: true },
+};
+
 void rootFactory;
 void refreshManager;
 void publicTypes;
+void instance;
+void requestConfig;

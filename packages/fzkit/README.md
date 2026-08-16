@@ -413,10 +413,13 @@ await http.get('/public/config', {
 await http.post('/auth/login', body);
 ```
 
-### 9. 类型上为什么会看到 `dedupePolicy`？
+### 9. 请求级 `dedupePolicy` 的类型从哪来？
 
-当前通过 `declare module "axios"` 扩展了请求配置，方便请求级覆盖。  
-该字段只对 `createHttpClient` 创建的实例有运行时效果。
+请求级 `dedupePolicy` 只存在于 `createHttpClient` 返回实例的请求配置类型
+（`FzkitAxiosRequestConfig`，从 `fzkit/http-client` 导出）中：实例方法经类型交叉
+提供该字段，不再通过 `declare module "axios"` 全局扩展，因此普通
+`axios.create()` 实例的请求配置不接受它。该字段只对 `createHttpClient`
+创建的实例有运行时效果。
 
 ## SSE
 
