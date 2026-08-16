@@ -1,6 +1,7 @@
 import { createParser } from 'eventsource-parser';
 import type {
   SseCloseReason,
+  SseEvent,
   SseOptions,
   SseRetryReason,
   SseState,
@@ -95,6 +96,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     const fetchImplementation = options.fetch ?? dependencies.fetch ?? globalThis.fetch;
     const reconnect = options.reconnect !== false;
     const method = options.method ?? 'GET';
+    const sequentialMessages = options.sequentialMessages === true;
 
     assertReplayableBody(options.body, reconnect);
 
@@ -377,23 +379,50 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let fatal: unknown;
+        // sequentialMessages 模式下事件先入队，由读循环逐个 await 处理形成背压
+        const pendingEvents: SseEvent[] = [];
+
+        const drainSequential = async () => {
+          while (pendingEvents.length > 0 && !fatal && !isClosed()) {
+            const event = pendingEvents.shift()!;
+            try {
+              await options.onMessage?.(event);
+            } catch (handlerError) {
+              reportError(handlerError);
+            }
+            // 游标与健康度按"处理完成"确认（无论成败）：
+            // 中途断流时，未完成处理的事件可凭旧游标重放
+            if (event.id !== undefined) lastEventId = event.id;
+            retries = 0;
+            lastError = undefined;
+            lastErrorStatus = undefined;
+            // 处理进度视为活性，重置空闲计时
+            armIdleTimer(attempt);
+          }
+        };
+
         const parser = createParser({
           onEvent(event) {
+            const message: SseEvent = {
+              id: event.id,
+              event: event.event ?? 'message',
+              data: event.data,
+            };
+            if (sequentialMessages) {
+              pendingEvents.push(message);
+              return;
+            }
             if (event.id !== undefined) lastEventId = event.id;
             // 连接健康度按事件到达归零，与处理器是否成功无关
             retries = 0;
             lastError = undefined;
             lastErrorStatus = undefined;
             try {
-              const result = options.onMessage?.({
-                id: event.id,
-                event: event.event ?? 'message',
-                data: event.data,
-              });
+              const result = options.onMessage?.(message);
               // 处理器错误（同步 throw / 异步 rejection）上报 onError，但不中断流
               if (result && typeof result.then === 'function') {
                 void result.catch((handlerError: unknown) => {
-                  if (state !== 'closed') reportError(handlerError);
+                  if (!isClosed()) reportError(handlerError);
                 });
               }
             } catch (handlerError) {
@@ -415,10 +444,12 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
             if (done) break;
             parser.feed(decoder.decode(value, { stream: true }));
             armIdleTimer(attempt);
+            if (sequentialMessages) await drainSequential();
           }
           // flush 尾部多字节字符，避免跨 chunk 截断丢失
           const tail = decoder.decode();
           if (tail) parser.feed(tail);
+          if (sequentialMessages) await drainSequential();
         } finally {
           clearIdleTimer(attempt);
           try {

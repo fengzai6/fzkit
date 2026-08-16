@@ -23,6 +23,8 @@ export const createSseHeaders = (input: {
   lastEventId?: string;
 }): Headers => {
   const headers = new Headers(input.defaultHeaders);
+  // 先清掉 defaultHeaders 里可能残留的 Last-Event-ID，避免旧游标被错误带出；
+  // set + delete 两步是为了在 Headers 大小写归一后确保该键被移除
   headers.set('Last-Event-ID', '');
   headers.delete('Last-Event-ID');
   new Headers(input.optionHeaders).forEach((value, name) => {

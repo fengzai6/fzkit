@@ -1040,4 +1040,63 @@ describe('SSE subscription', () => {
     expect(onRetry).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('sequentialMessages 串行处理消息并形成背压', async () => {
+    const order: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const onMessage = vi.fn(async ({ data }: { data: string }) => {
+      order.push(`start:${data}`);
+      if (data === 'one') await firstGate;
+      order.push(`end:${data}`);
+    });
+    const fetch = createFetchSequence([createSseResponse(['data: one\n\ndata: two\n\n'])]);
+    const sse = createSseClient({ fetch });
+
+    sse('/events', { reconnect: false, sequentialMessages: true, onMessage });
+    await vi.waitFor(() => expect(order).toContain('start:one'));
+    // 背压：第一条未完成前第二条不得开始
+    expect(order).not.toContain('start:two');
+    releaseFirst?.();
+    await vi.waitFor(() => expect(order).toEqual(['start:one', 'end:one', 'start:two', 'end:two']));
+  });
+
+  it('sequentialMessages 处理器错误只上报不中断，后续消息继续处理', async () => {
+    const processed: string[] = [];
+    const onMessage = vi.fn(async ({ data }: { data: string }) => {
+      if (data === 'one') throw new Error('sequential boom');
+      processed.push(data);
+    });
+    const onError = vi.fn();
+    const onClose = vi.fn();
+    const fetch = createFetchSequence([createSseResponse(['data: one\n\ndata: two\n\n'])]);
+    const sse = createSseClient({ fetch });
+
+    sse('/events', { reconnect: false, sequentialMessages: true, onMessage, onError, onClose });
+    await vi.waitFor(() => expect(processed).toEqual(['two']));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'sequential boom' }));
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('reconnect-disabled'));
+  });
+
+  it('sequentialMessages 下游标按已处理确认：处理中游标不提前推进', async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const onMessage = vi.fn(async () => {
+      await gate;
+    });
+    const fetch = createFetchSequence([createSseResponse(['id: 1\ndata: one\n\n'])]);
+    const sse = createSseClient({ fetch });
+
+    const subscription = sse('/events', { reconnect: false, sequentialMessages: true, onMessage });
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(1));
+    // 处理器仍在等待：事件 id 尚未确认，断流时可按旧游标重放
+    expect(subscription.lastEventId).toBeUndefined();
+    release?.();
+    await vi.waitFor(() => expect(subscription.lastEventId).toBe('1'));
+  });
 });

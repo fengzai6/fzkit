@@ -478,7 +478,7 @@ sub.close(); // 手动关闭：onClose 收到 'manual'，只触发一次
 - 服务端 `retry:` 提示约束 EOF 与空闲超时后的重连时机（缺失时退回指数退避）；网络错误类重连不受提示抬升延迟。
 - `connectTimeoutMs` 限制"发起请求到收到响应头"的时长，`idleTimeoutMs` 限制 open 后无字节到达的时长；两者超时都按可恢复错误触发重连。
 - POST 自动重连只支持可重放 body；`ReadableStream` body 必须设置 `reconnect: false`。
-- `onMessage` 接收所有事件；未声明 `event:` 时事件名为 `message`，data 保留原始字符串。
+- `onMessage` 接收所有事件；未声明 `event:` 时事件名为 `message`，data 保留原始字符串。默认异步处理器不保证按序完成；`sequentialMessages: true` 可串行处理并暂停读取形成背压。
 - `onOpen` / `onMessage` 处理器出错（同步 throw 或异步 rejection）会通过 `onError` 上报；`onOpen` 失败会终态关闭订阅，`onMessage` 失败不会中断流。`onRetry` / `onError` / `onClose` 为通知型回调，内部异常被忽略。
 - 鉴权终态错误（401 无法恢复）与 HTTP 请求一致走客户端级 `onError`（带 `type` 上下文），订阅级 `onError` 不会重复收到；订阅关闭仍会触发 `onClose('error')`。
 - `SseError` 携带 `status` 与最终请求 `url`，便于多订阅场景排障。

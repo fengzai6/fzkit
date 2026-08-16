@@ -71,6 +71,8 @@ export interface SseOptions {
   /**
    * 建连超时（ms）。默认关闭；从发起请求到收到响应头之间的上限，
    * 超时视为可恢复错误并触发重连（区别于 open 后的 idleTimeoutMs）。
+   * 注意：仅覆盖 fetch 阶段；prepareHeaders / 主动 refresh 等鉴权准备耗时
+   * 不受此超时约束（用户回调无法被中断）。
    */
   connectTimeoutMs?: number;
   /**
@@ -84,6 +86,12 @@ export interface SseOptions {
     reason: SseRetryReason;
     serverRetryMs?: number;
   }) => number;
+  /**
+   * 串行消费模式（默认 false）：前一条 onMessage 返回的 Promise 完成前不处理下一条，
+   * 流读取暂停形成背压；处理器错误仍只上报 onError、不中断流。
+   * 默认模式下异步处理器 fire-and-forget，不保证按序完成。
+   */
+  sequentialMessages?: boolean;
   /**
    * 查询参数。仅经 `http.sse()` 生效（按 axios 序列化语义拼进最终 URL，
    * 与 `http.get` 同端点规则）；独立 `createSseClient` 需通过 `resolveUrl` 依赖自行处理。
