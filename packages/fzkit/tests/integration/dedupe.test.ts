@@ -44,11 +44,19 @@ describe('createHttpClient / dedupe', () => {
         release = resolve;
       });
 
+      let keyCalls = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
         getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
+          generateKey: (config) => {
+            keyCalls += 1;
+            // 第二个请求到达 adapter 入口（generateKey 同步先于 getPending）时放行第一个请求：
+            // 该时点第一个请求必然仍在 in-flight，合并是确定性结果，不依赖微任务调度顺序
+            if (keyCalls === 2) release?.();
+            return `${String(config.method ?? 'get')}:${config.url ?? ''}`;
+          },
         },
       });
 
@@ -63,7 +71,6 @@ describe('createHttpClient / dedupe', () => {
       await new Promise((resolve) => setTimeout(resolve, 40));
 
       const secondPromise = http.get('/profile');
-      release?.();
 
       const [first, second] = await Promise.all([firstPromise, secondPromise]);
 

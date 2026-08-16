@@ -43,6 +43,16 @@
         "types": "./dist/http-client/index.d.cts",
         "default": "./dist/http-client/index.cjs"
       }
+    },
+    "./sse": {
+      "import": {
+        "types": "./dist/sse/index.d.mts",
+        "default": "./dist/sse/index.mjs"
+      },
+      "require": {
+        "types": "./dist/sse/index.d.cts",
+        "default": "./dist/sse/index.cjs"
+      }
     }
   },
   "main": "./dist/index.cjs",
@@ -76,5 +86,8 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "dependencies": {
+    "eventsource-parser": "^3.0.0"
   }
 }

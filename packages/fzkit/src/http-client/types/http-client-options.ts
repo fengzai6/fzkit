@@ -2,6 +2,12 @@ import type { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { TokenRefreshManager } from '../token-refresh-manager';
 import type { BusinessResponseResult, ErrorContext, ErrorMessages } from './common';
 import type { AccessTokenResult } from './token';
+import type { AxiosInstance } from 'axios';
+import type { SseOptions, SseSubscription } from '../sse/types';
+
+export interface HttpClientInstance extends AxiosInstance {
+  sse(url: string, options?: SseOptions): SseSubscription;
+}
 
 /**
  * 请求合并配置。

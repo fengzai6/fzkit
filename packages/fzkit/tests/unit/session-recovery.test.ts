@@ -192,14 +192,10 @@ describe('createSessionRecovery', () => {
     });
   });
 
-  it('刷新返回空 token 时执行鉴权失败收尾', async () => {
-    const rejectRefreshAuthFailure = vi.fn(async () => {
-      throw new Error('empty refresh token');
-    });
+  it('刷新返回空 token 时返回 auth-failure', async () => {
     const recovery = createRecovery({
       getAccessToken: async () => 'old-token',
       refreshAccessToken: async () => '',
-      rejectRefreshAuthFailure,
     });
 
     await expect(
@@ -208,26 +204,21 @@ describe('createSessionRecovery', () => {
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
-    ).rejects.toThrow('empty refresh token');
-    expect(rejectRefreshAuthFailure).toHaveBeenCalledTimes(1);
+    ).resolves.toMatchObject({
+      type: 'auth-failure',
+      handled: true,
+      error: { message: 'refresh auth failure' },
+    });
   });
 
-  it('刷新错误按 isRefreshFailure 选择鉴权或普通错误收尾', async () => {
+  it('刷新错误按 isRefreshFailure 返回 auth-failure 或 transient-failure', async () => {
     const authError = new Error('refresh unauthorized');
-    const rejectRefreshAuthFailure = vi.fn(async () => {
-      throw new Error('auth failure');
-    });
-    const rejectRefreshError = vi.fn(async (error: Error) => {
-      throw new Error(`refresh error: ${error.message}`);
-    });
     const recovery = createRecovery({
       getAccessToken: async () => 'old-token',
       refreshAccessToken: async () => {
         throw authError;
       },
       isRefreshFailure: (error) => error === authError,
-      rejectRefreshAuthFailure,
-      rejectRefreshError,
     });
 
     await expect(
@@ -236,17 +227,18 @@ describe('createSessionRecovery', () => {
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
-    ).rejects.toThrow('auth failure');
-    expect(rejectRefreshAuthFailure).toHaveBeenCalledTimes(1);
-    expect(rejectRefreshError).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({
+      type: 'auth-failure',
+      error: { message: 'refresh auth failure' },
+      handled: true,
+    });
 
+    const networkError = new Error('network down');
     const networkRecovery = createRecovery({
       getAccessToken: async () => 'old-token',
       refreshAccessToken: async () => {
-        throw new Error('network down');
+        throw networkError;
       },
-      rejectRefreshAuthFailure,
-      rejectRefreshError,
     });
 
     await expect(
@@ -255,7 +247,10 @@ describe('createSessionRecovery', () => {
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
-    ).rejects.toThrow('refresh error: network down');
-    expect(rejectRefreshError).toHaveBeenCalledTimes(1);
+    ).resolves.toMatchObject({
+      type: 'transient-failure',
+      error: { message: networkError.message },
+      handled: true,
+    });
   });
 });

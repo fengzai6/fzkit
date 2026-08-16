@@ -1,13 +1,15 @@
-import type { AxiosInstance, InternalAxiosRequestConfig } from 'axios';
+import type { InternalAxiosRequestConfig } from 'axios';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { DEFAULT_MESSAGES, DEFAULT_REQUEST_TIMEOUT_MS, SESSION_RECOVERY_RESULT } from './constants';
 import { createDedupeAdapter } from './create-dedupe-adapter';
 import { createSessionRecovery } from './create-session-recovery';
+import { createSseClient } from './sse/create-sse-client';
+import { createSseHeaders } from './sse/utils';
 import { DedupeManager } from './dedupe-manager';
 import { resolveHttpClientOptions } from './resolve-http-client-options';
 import { TokenRefreshManager } from './token-refresh-manager';
 import type { ErrorContext, InternalAxiosRequestState } from './types/common';
-import type { HttpClientOptions } from './types/http-client-options';
+import type { HttpClientInstance, HttpClientOptions } from './types/http-client-options';
 import type { AccessTokenResult } from './types/token';
 import { cloneDeep } from './utils/common';
 import { invokeOnError, normalizeError } from './utils/error';
@@ -15,20 +17,20 @@ import {
   resolveRetryPolicy,
   shouldBypassSessionRecovery,
   shouldSkipRefresh,
+  shouldSkipRefreshUrl,
 } from './utils/refresh';
 import {
   extractBareAccessToken,
   formatAccessToken,
-  isTokenExpiringSoon,
-  normalizeTokenResult,
   resolveAuthFingerprint,
   resolveExplicitAuthIntent,
   sanitizeProviderHeaders,
 } from './utils/token';
+import { buildRecoveryTerminalError, resolveSessionAuthorization } from './utils/session-auth';
 
 export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult>(
   options: HttpClientOptions<T>
-): AxiosInstance => {
+): HttpClientInstance => {
   const resolvedOptions = resolveHttpClientOptions(options);
 
   // 外部 manager 必须显式绑定唯一鉴权域，运行时也校验 JS / 类型断言绕过。
@@ -57,7 +59,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   const instance = axios.create({
     timeout: DEFAULT_REQUEST_TIMEOUT_MS,
     ...resolvedOptions.axiosConfig,
-  });
+  }) as HttpClientInstance;
 
   // dedupe 放在 adapter 层：覆盖 http() / http.get / http.request 等所有入口。
   // 内部 refresh / retry 仍走 instance.request；失败后 pending 会清理，不会自死锁。
@@ -84,6 +86,15 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     }
   };
 
+  /**
+   * 鉴权失败副作用（onAuthFailure → onError），返回最终错误。
+   * HTTP 请求路径用 throw 传播；SSE 传输路径吞掉，避免掉进 schedule() 重连风暴。
+   */
+  const applyAuthFailure = async (authError: Error, type: ErrorContext['type']): Promise<Error> => {
+    await handleAuthFailure(authError);
+    return invokeOnError(authError, { type }, resolvedOptions.onError);
+  };
+
   const rejectWithError = async (error: unknown, type: ErrorContext['type']) => {
     const normalized = normalizeError(error);
     const finalError = await invokeOnError(normalized, { type }, resolvedOptions.onError);
@@ -94,8 +105,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     const authError = new Error(
       resolvedOptions.errorMessages?.refreshTokenExpired ?? DEFAULT_MESSAGES.refreshTokenExpired
     );
-    await handleAuthFailure(authError);
-    throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
+    throw await applyAuthFailure(authError, 'refresh');
   };
 
   const sessionRecovery = createSessionRecovery({
@@ -109,6 +119,178 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       throw await invokeOnError(error, { type: 'refresh' }, resolvedOptions.onError);
     },
   });
+
+  const getDefaultSseHeaders = (method: 'GET' | 'POST'): HeadersInit => {
+    const headers = new Headers(instance.defaults.headers.common as unknown as HeadersInit);
+    new Headers(
+      (method === 'GET'
+        ? instance.defaults.headers.get
+        : instance.defaults.headers.post) as unknown as HeadersInit
+    ).forEach((value, name) => headers.set(name, value));
+    return headers;
+  };
+
+  instance.sse = createSseClient({
+    baseURL: () => instance.defaults.baseURL,
+    defaultCredentials: instance.defaults.withCredentials === true ? 'include' : undefined,
+    defaultHeaders: (method) => getDefaultSseHeaders(method),
+    // 与 axios 完全一致的 URL 语义（combineURLs + params 序列化），
+    // 保证 http.sse('/x', { params }) 与 http.get('/x', { params }) 命中同一端点
+    resolveUrl: (requestUrl, sseOptions) =>
+      axios.getUri({
+        url: requestUrl,
+        baseURL: instance.defaults.baseURL,
+        params: sseOptions.params,
+      }),
+    isUnauthorized: (status) => status === resolvedOptions.unauthorizedStatusCode,
+    prepareHeaders: async (sseOptions, requestUrl, lastEventId, recoveryToken) => {
+      const method = sseOptions.method ?? 'GET';
+      const accessTokenHeaderName = resolvedOptions.accessTokenHeaderName;
+      const requestAuthorization = new Headers(sseOptions.headers).get(accessTokenHeaderName);
+      const explicitIntent = resolveExplicitAuthIntent(
+        requestAuthorization,
+        resolvedOptions.accessTokenPrefix
+      );
+      const providerHeaders = sanitizeProviderHeaders(
+        resolvedOptions.headersProvider ? await resolvedOptions.headersProvider() : undefined,
+        accessTokenHeaderName
+      );
+
+      let authorization: { name: string; value: string } | undefined;
+      let terminalError: unknown;
+      if (recoveryToken) {
+        // 会话恢复 token 优先，对齐 HTTP 直接写回 recovery.token
+        authorization = {
+          name: accessTokenHeaderName,
+          value: formatAccessToken(resolvedOptions.accessTokenPrefix, recoveryToken),
+        };
+      } else if (!explicitIntent.isExplicit) {
+        // 与 HTTP 路径共享 token 获取 + 主动刷新装配；SSE 建连需阻塞式刷新保证新 token
+        const resolved = await resolveSessionAuthorization(
+          {
+            getAccessToken: resolvedOptions.getAccessToken,
+            refreshEnabled: sessionRecovery.isRefreshEnabled(),
+            refreshBufferMs: resolvedOptions.refreshBufferMs,
+            skipRefreshUrls: resolvedOptions.skipRefreshUrls,
+            refresh: () => sessionRecovery.refresh(),
+            refreshMode: 'await',
+          },
+          requestUrl
+        );
+        terminalError = resolved.terminalError;
+        if (!terminalError && resolved.token) {
+          authorization = {
+            name: accessTokenHeaderName,
+            value: formatAccessToken(resolvedOptions.accessTokenPrefix, resolved.token),
+          };
+        }
+      }
+
+      return {
+        headers: createSseHeaders({
+          defaultHeaders: getDefaultSseHeaders(method),
+          optionHeaders: sseOptions.headers,
+          providerHeaders,
+          authorization,
+          lastEventId,
+        }),
+        explicitAuthorization: explicitIntent.isExplicit,
+        skipRefresh: shouldSkipRefreshUrl(resolvedOptions.skipRefreshUrls, requestUrl),
+        terminalError,
+      };
+    },
+    getUsedToken: (headers) =>
+      extractBareAccessToken(
+        headers.get(resolvedOptions.accessTokenHeaderName),
+        resolvedOptions.accessTokenPrefix
+      ),
+    createAuthSession: () => {
+      // 鉴权恢复状态归会话层持有，传输层只认 retry(token) / close / transient
+      let retriedWithStoreToken = false;
+      let retriedAfterRefresh = false;
+
+      return {
+        onUnauthorized: async (state) => {
+          if (
+            shouldBypassSessionRecovery({
+              skipRefresh: state.skipRefresh,
+              explicitAuthorization: state.explicitAuthorization,
+            })
+          )
+            // 显式鉴权 / 跳过 refresh 的 401：不做会话副作用，由传输层上报原始 401
+            return { type: 'close' };
+          if (!sessionRecovery.isRefreshEnabled()) {
+            let reported = false;
+            try {
+              const authError = new Error(
+                `SSE request failed with status ${resolvedOptions.unauthorizedStatusCode}`
+              );
+              await applyAuthFailure(authError, 'request');
+              reported = true;
+            } catch {
+              // 副作用回调自身抛错时吞掉保证 close 语义；不标记 reported，由传输层兜底上报
+            }
+            return { type: 'close', reported };
+          }
+          const recovery = await sessionRecovery.recoverUnauthorized({
+            usedToken: state.usedToken,
+            retriedWithStoreToken,
+            retriedAfterRefresh,
+          });
+          if (recovery.type === SESSION_RECOVERY_RESULT.retry) {
+            retriedWithStoreToken = recovery.retriedWithStoreToken;
+            retriedAfterRefresh = recovery.retriedAfterRefresh;
+            return { type: 'retry', token: recovery.token };
+          }
+          if (recovery.type === SESSION_RECOVERY_RESULT.transientFailure)
+            return { type: 'transient' };
+          if (
+            recovery.type === SESSION_RECOVERY_RESULT.authFailure ||
+            recovery.type === SESSION_RECOVERY_RESULT.loginExpired
+          ) {
+            // 终态错误只上报一次：refresh 管线已上报（handled）则直接标记，否则这里补发
+            let reported =
+              recovery.type === SESSION_RECOVERY_RESULT.authFailure && recovery.handled;
+            try {
+              if (recovery.type === SESSION_RECOVERY_RESULT.loginExpired || !recovery.handled) {
+                const authError = buildRecoveryTerminalError(
+                  recovery.type,
+                  resolvedOptions.errorMessages
+                );
+                await applyAuthFailure(authError, 'refresh');
+                reported = true;
+              }
+            } catch {
+              // 吞掉，保证 close 语义
+            }
+            return { type: 'close', reported };
+          }
+          return { type: 'close' };
+        },
+        onConnected: () => {
+          // 成功建流后复位，允许长连接后续 401 再次恢复
+          retriedWithStoreToken = false;
+          retriedAfterRefresh = false;
+        },
+      };
+    },
+  });
+
+  const rejectSessionRecoveryFailure = async (recovery: {
+    type:
+      typeof SESSION_RECOVERY_RESULT.authFailure | typeof SESSION_RECOVERY_RESULT.transientFailure;
+    error?: Error;
+    handled?: boolean;
+  }): Promise<never> => {
+    if (recovery.handled) {
+      throw recovery.error ?? new Error(DEFAULT_MESSAGES.refreshTokenExpired);
+    }
+    if (recovery.type === SESSION_RECOVERY_RESULT.authFailure) {
+      return rejectRefreshAuthFailure();
+    }
+
+    throw await invokeOnError(recovery.error!, { type: 'refresh' }, resolvedOptions.onError);
+  };
 
   const rejectUnauthorizedAfterLatestToken = async (
     config: InternalAxiosRequestConfig & InternalAxiosRequestState,
@@ -157,11 +339,17 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     }
 
     if (recovery.type === SESSION_RECOVERY_RESULT.loginExpired) {
-      const authError = new Error(
-        resolvedOptions.errorMessages?.loginExpired ?? DEFAULT_MESSAGES.loginExpired
+      throw await applyAuthFailure(
+        buildRecoveryTerminalError(recovery.type, resolvedOptions.errorMessages),
+        'refresh'
       );
-      await handleAuthFailure(authError);
-      throw await invokeOnError(authError, { type: 'refresh' }, resolvedOptions.onError);
+    }
+
+    if (
+      recovery.type === SESSION_RECOVERY_RESULT.authFailure ||
+      recovery.type === SESSION_RECOVERY_RESULT.transientFailure
+    ) {
+      return rejectSessionRecoveryFailure(recovery);
     }
 
     const { token } = recovery;
@@ -244,25 +432,20 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     const needToken = !explicitIntent.isExplicit && headers.get(accessTokenHeaderName) == null;
 
     if (needToken) {
-      const tokenResult = await resolvedOptions.getAccessToken();
-      const { token, expiresAt } = normalizeTokenResult(tokenResult);
+      // 与 SSE 路径共享 token 获取 + 主动刷新装配；HTTP 请求用 fire-and-forget 不阻塞
+      const { token } = await resolveSessionAuthorization(
+        {
+          getAccessToken: resolvedOptions.getAccessToken,
+          refreshEnabled: sessionRecovery.isRefreshEnabled(),
+          refreshBufferMs: resolvedOptions.refreshBufferMs,
+          skipRefreshUrls: resolvedOptions.skipRefreshUrls,
+          refresh: () => sessionRecovery.refresh(),
+          refreshMode: 'notify',
+        },
+        config.url ?? ''
+      );
 
       if (token) {
-        // 主动刷新：token 即将过期时异步触发刷新，不阻塞当前请求
-        if (
-          sessionRecovery.isRefreshEnabled() &&
-          expiresAt &&
-          !shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config)
-        ) {
-          const bufferMs = resolvedOptions.refreshBufferMs;
-
-          if (bufferMs > 0 && isTokenExpiringSoon(expiresAt, bufferMs)) {
-            // fire-and-forget：refreshAccessToken 内部已调用 onError/onAuthFailure
-            // 这里仅吞掉 rejection，避免 unhandledrejection，且不阻塞当前请求
-            void sessionRecovery.refresh().catch(() => {});
-          }
-        }
-
         headers.set(accessTokenHeaderName, formatAccessToken(accessTokenPrefix, token));
         config.__accessTokenUsed = token;
         config.__tokenInjected = true;

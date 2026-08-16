@@ -4,7 +4,18 @@ export type { AccessTokenDetail, AccessTokenResult } from './types/token';
 export type { BusinessResponseResult, ErrorContext, ErrorMessages } from './types/common';
 export type {
   DedupePolicy,
+  HttpClientInstance,
   HttpClientOptions,
   RequestDedupePolicy,
   RetryPolicy,
 } from './types/http-client-options';
+export { SseError } from './sse/types';
+export type {
+  SseCloseReason,
+  SseEvent,
+  SseOptions,
+  SseRetryInfo,
+  SseRetryReason,
+  SseState,
+  SseSubscription,
+} from './sse/types';

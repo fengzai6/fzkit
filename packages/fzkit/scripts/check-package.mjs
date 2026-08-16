@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ROOT_RUNTIME_EXPORTS = ['createHttpClient'];
-const HTTP_CLIENT_RUNTIME_EXPORTS = ['TokenRefreshManager', 'createHttpClient'];
+const HTTP_CLIENT_RUNTIME_EXPORTS = ['SseError', 'TokenRefreshManager', 'createHttpClient'];
+const SSE_RUNTIME_EXPORTS = ['SseError', 'createSseClient'];
 const REQUIRED_FILES = [
   'LICENSE',
   'README.md',
@@ -21,6 +22,10 @@ const REQUIRED_FILES = [
   'dist/http-client/index.d.cts',
   'dist/http-client/index.d.mts',
   'dist/http-client/index.mjs',
+  'dist/sse/index.cjs',
+  'dist/sse/index.d.cts',
+  'dist/sse/index.d.mts',
+  'dist/sse/index.mjs',
 ];
 
 const require = createRequire(import.meta.url);
@@ -36,13 +41,17 @@ const assertExports = (module, expected, label) => {
 
 const rootEsm = await import('fzkit');
 const httpClientEsm = await import('fzkit/http-client');
+const sseEsm = await import('fzkit/sse');
 const rootCjs = require('fzkit');
 const httpClientCjs = require('fzkit/http-client');
+const sseCjs = require('fzkit/sse');
 
 assertExports(rootEsm, ROOT_RUNTIME_EXPORTS, 'ESM 根入口');
 assertExports(httpClientEsm, HTTP_CLIENT_RUNTIME_EXPORTS, 'ESM http-client');
+assertExports(sseEsm, SSE_RUNTIME_EXPORTS, 'ESM sse');
 assertExports(rootCjs, ROOT_RUNTIME_EXPORTS, 'CJS 根入口');
 assertExports(httpClientCjs, HTTP_CLIENT_RUNTIME_EXPORTS, 'CJS http-client');
+assertExports(sseCjs, SSE_RUNTIME_EXPORTS, 'CJS sse');
 
 const cacheDir = mkdtempSync(join(tmpdir(), 'fzkit-npm-cache-'));
 

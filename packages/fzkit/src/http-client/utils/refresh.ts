@@ -81,12 +81,7 @@ export const resolveRetryPolicy = (retryPolicy?: RetryPolicy): Required<RetryPol
  * - 例如 `/auth` 匹配 `/auth`、`/auth/login`
  * - 不匹配 `/user/auth-history`、`/authorization`、`/api/auth/login`
  */
-export const shouldSkipRefresh = (
-  skipRefreshUrls: string[],
-  config?: InternalAxiosRequestConfig & InternalAxiosRequestState
-) => {
-  const requestUrl = config?.url;
-
+export const shouldSkipRefreshUrl = (skipRefreshUrls: string[], requestUrl?: string): boolean => {
   if (!requestUrl) {
     return false;
   }
@@ -95,6 +90,11 @@ export const shouldSkipRefresh = (
 
   return skipRefreshUrls.some((skipUrl) => matchesSkipPath(normalizedRequestPath, skipUrl));
 };
+
+export const shouldSkipRefresh = (
+  skipRefreshUrls: string[],
+  config?: InternalAxiosRequestConfig & InternalAxiosRequestState
+): boolean => shouldSkipRefreshUrl(skipRefreshUrls, config?.url);
 
 const normalizeRequestPath = (requestUrl: string): string => {
   // 兼容相对路径、绝对 URL、带 query/hash 的地址

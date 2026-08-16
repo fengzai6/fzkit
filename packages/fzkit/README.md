@@ -420,6 +420,148 @@ await http.post('/auth/login', body);
 当前通过 `declare module "axios"` 扩展了请求配置，方便请求级覆盖。  
 该字段只对 `createHttpClient` 创建的实例有运行时效果。
 
+## SSE
+
+`createHttpClient()` 返回的实例提供 `http.sse()`。它使用 Fetch 与 ReadableStream，不经过 Axios 的 adapter、interceptor、retry、dedupe 或响应转换链路。
+
+### 最常用：会话感知的流式请求
+
+```ts
+const http = createHttpClient({
+  axiosConfig: { baseURL: 'https://api.example.com/v1' },
+  getAccessToken: () => store.token,
+  refreshAccessToken: () => refreshToken(), // 401 自动恢复后用新 token 重连
+  headersProvider: () => ({ 'x-device-id': deviceId }),
+  onAuthFailure: () => logout(),
+  onError: (error, { type }) => console.error(type, error), // 鉴权终态错误走客户端级 onError
+});
+
+const sub = http.sse('/chat/stream', {
+  method: 'POST',
+  json: { model, messages }, // 自动 JSON.stringify 并补 application/json
+  params: { conversationId }, // → /chat/stream?conversationId=…（axios 序列化语义）
+
+  lastEventId: savedCursor, // 断点续传：每次（重）连都带 Last-Event-ID
+  connectTimeoutMs: 10_000, // 建连超时 → 可恢复重连
+  idleTimeoutMs: 60_000, // open 后 60s 无字节 → 判定断线重连
+  maxRetries: 10, // 收到消息会归零重试计数
+
+  onOpen: (response) => {
+    console.log(response.status, sub.state); // sub.state === 'open'
+  },
+  onMessage({ event, data }) {
+    if (event === 'delta') render(data);
+    else if (event === 'done') sub.close();
+  },
+  onRetry({ attempt, delayMs, reason }) {
+    console.log(`${reason}，${delayMs}ms 后第 ${attempt} 次重连`);
+    if (attempt > 5) sub.close(); // 在 onRetry 内调用 close() 可中止本次重连
+  },
+  onError(error) {
+    console.error(error.message, error.status, error.url); // SseError 带 url/status
+  },
+  onClose(reason) {
+    if (reason === 'error') showToast('流已断开');
+  },
+});
+
+sub.state; // 'connecting' | 'open' | 'retrying' | 'closed'（连接状态指示）
+sub.lastEventId; // 最新确认游标，可持久化
+sub.close(); // 手动关闭：onClose 收到 'manual'，只触发一次
+```
+
+- 支持 `GET`、`POST`、`params`（axios 序列化语义）和受控的 Fetch 字段；现代浏览器可直接使用，Node.js 18+ 内置 fetch 可直接使用，更早版本需注入兼容的 `fetch`。
+- `body` 走 fetch 原生语义（字符串 / Blob 等，不经过 axios 转换链）；对象用 `json` 快捷选项自动序列化，显式 `body` 与 `content-type` 优先。
+- 订阅对象提供 `state`，可用于连接状态指示；在 `onRetry` 回调内调用 `close()` 可中止本次重连。
+- 每次连接都会重新读取主会话 token 与 `headersProvider`；显式 `Authorization` 和 `skipRefreshUrls` 与 HTTP 请求一样隔离 refresh / `onAuthFailure`。
+- 默认在网络异常、EOF、429、5xx 后指数退避重连（1s ~ 30s）；`reconnect: false` 关闭传输重连，`maxRetries` 限制重试次数，`retryDelay` 可完全定制延迟（抛错视为终态失败）。
+- 服务端 `retry:` 提示约束 EOF 与空闲超时后的重连时机（缺失时退回指数退避）；网络错误类重连不受提示抬升延迟。
+- `connectTimeoutMs` 限制"发起请求到收到响应头"的时长，`idleTimeoutMs` 限制 open 后无字节到达的时长；两者超时都按可恢复错误触发重连。
+- POST 自动重连只支持可重放 body；`ReadableStream` body 必须设置 `reconnect: false`。
+- `onMessage` 接收所有事件；未声明 `event:` 时事件名为 `message`，data 保留原始字符串。默认异步处理器不保证按序完成；`sequentialMessages: true` 可串行处理并暂停读取形成背压。
+- `onOpen` / `onMessage` 处理器出错（同步 throw 或异步 rejection）会通过 `onError` 上报；`onOpen` 失败会终态关闭订阅，`onMessage` 失败不会中断流。`onRetry` / `onError` / `onClose` 为通知型回调，内部异常被忽略。
+- 鉴权终态错误（401 无法恢复）与 HTTP 请求一致走客户端级 `onError`（带 `type` 上下文），订阅级 `onError` 不会重复收到；订阅关闭仍会触发 `onClose('error')`。
+- `SseError` 携带 `status` 与最终请求 `url`，便于多订阅场景排障。
+
+### 断点续传
+
+```ts
+const subscription = http.sse('/events', {
+  lastEventId: savedCursor, // 从持久化游标恢复
+  onMessage(event) {
+    if (event.id) saveCursor(event.id); // 或直接读 subscription.lastEventId
+    console.log(event.event, event.data);
+  },
+});
+
+subscription.lastEventId; // 当前已确认的事件 id（服务端 id 或播种值）
+```
+
+每次（重）连都会带上 `Last-Event-ID`，服务端按游标续传。
+
+### AI 对话流（OpenAI 兼容）
+
+`http.sse` 天然匹配 OpenAI Chat Completions 的流式形态（POST + `text/event-stream` + 逐条 `data: <JSON>`）：
+
+```ts
+const openai = createHttpClient({
+  axiosConfig: { baseURL: 'https://api.openai.com/v1' },
+  getAccessToken: () => apiKey, // 自动注入 Authorization: Bearer <apiKey>
+});
+
+function streamChat(messages: Array<{ role: string; content: string }>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let full = '';
+    const sub = openai.sse('/chat/completions', {
+      method: 'POST',
+      json: {
+        model: 'gpt-4o',
+        messages,
+        stream: true,
+        stream_options: { include_usage: true },
+      },
+      // LLM 流重放成本高（重复计费 + 重复输出）：关闭自动重连，由调用方决定何时重试
+      reconnect: false,
+      idleTimeoutMs: 60_000,
+      onOpen(response) {
+        console.log(response.headers.get('x-request-id')); // 排障用
+      },
+      onMessage({ data }) {
+        if (data === '[DONE]') return sub.close(); // 流结束哨兵
+        const chunk = JSON.parse(data); // data 是原始 JSON 字符串
+        const delta = chunk.choices?.[0]?.delta?.content;
+        if (delta) full += delta;
+        if (chunk.choices?.[0]?.finish_reason === 'stop') sub.close();
+        // include_usage 时结尾还有一条 choices 为空的 usage chunk，可选读 chunk.usage
+      },
+      onError(error) {
+        reject(error);
+      },
+      onClose(reason) {
+        resolve(full); // 可结合 reason 判断流是否完整结束（manual/stop 为正常）
+      },
+    });
+  });
+}
+```
+
+- 静态 key 用 `getAccessToken` 注入即可，无需手写 header；自建网关的短期 token 可配 `refreshAccessToken`，401 自动恢复后重连。
+- 同形态的 OpenAI 兼容服务（DeepSeek / Ollama / LM Studio 等）复用同一段代码，换 `baseURL` 与 `model` 即可。
+- `data` 保持原始字符串、`JSON.parse` 由调用方完成：不同服务的 chunk 形状不同，自动解析容易误导；需要时自己包 3 行即可。
+
+### 独立使用（零 axios 依赖）
+
+不需要 token 注入 / refresh / dedupe 时可直接用 `fzkit/sse`：
+
+```ts
+import { createSseClient } from 'fzkit/sse';
+
+const sse = createSseClient({ fetch }); // Node.js 需注入 fetch
+const subscription = sse('/events', { onMessage(event) {} });
+```
+
+`prepareHeaders` / `createAuthSession` 依赖可供自行装配鉴权恢复；`resolveUrl` 依赖可注入自定义 URL 解析（含 params 处理）。独立路径下 `params` 不会被自动序列化。
+
 ## 测试
 
 ```bash

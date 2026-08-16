@@ -6,6 +6,7 @@ import {
   defaultIsRefreshFailure,
   shouldBypassSessionRecovery,
   shouldSkipRefresh,
+  shouldSkipRefreshUrl,
 } from '../../src/http-client/utils/refresh';
 
 const createRequestConfig = (
@@ -34,6 +35,12 @@ const makeAxiosError = (
 };
 
 describe('shouldSkipRefresh', () => {
+  it('绝对 URL、相对 URL 与 query/hash 都按 exact/prefix 匹配', () => {
+    expect(shouldSkipRefreshUrl(['/auth'], 'https://api.test/auth/login?next=/')).toBe(true);
+    expect(shouldSkipRefreshUrl(['/auth'], '/auth#section')).toBe(true);
+    expect(shouldSkipRefreshUrl(['/auth'], '/authorization')).toBe(false);
+  });
+
   it('config 为 undefined → false', () => {
     expect(shouldSkipRefresh(['/auth'], undefined)).toBe(false);
   });

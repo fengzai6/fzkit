@@ -10,6 +10,7 @@
 - 支持 ESM、CJS 和 TypeScript 声明文件
 - 类型检查、353 个测试、构建和 npm 包内容校验已通过
 - GitHub Actions 已覆盖 CI 和 `v*` tag 发布流程
+- SSE：`http.sse()` 会话感知订阅（鉴权恢复 / 断点续传 / 退避重连 / 建连与空闲超时 / 可定制重连延迟），另提供零 axios 依赖的 `fzkit/sse` 子路径
 
 ## P0 - 发布验证与业务迁移
 

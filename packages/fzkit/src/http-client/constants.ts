@@ -20,6 +20,8 @@ export const SESSION_RECOVERY_RESULT = {
   retry: 'retry',
   reject: 'reject',
   loginExpired: 'login-expired',
+  authFailure: 'auth-failure',
+  transientFailure: 'transient-failure',
 } as const;
 
 export const DEDUPE_AUTH_FINGERPRINT = {
