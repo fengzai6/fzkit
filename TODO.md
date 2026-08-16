@@ -2,44 +2,31 @@
 
 ## 当前状态
 
-- `fzkit@0.1.1` 已发布到 npm；`0.2.0`（SSE）版本与 CHANGELOG 在 `release/0.2.0` 分支就绪，待合并后打 `v0.2.0` tag 发布
-- npm Trusted Publisher 已配置
-- 根入口 `fzkit` 仅导出 `createHttpClient`
-- 完整 HTTP Client API 从 `fzkit/http-client` 导出
-- `axios` 由使用方通过 peer dependency `^1.7.0` 提供
-- 支持 ESM、CJS 和 TypeScript 声明文件
-- 类型检查、490 个测试、构建和 npm 包内容校验已通过
-- GitHub Actions 已覆盖 CI 和 `v*` tag 发布流程；发布时自动创建 GitHub Release（自动生成变更与贡献者列表 + CHANGELOG 对应段落）
-- SSE：`http.sse()` 会话感知订阅（鉴权恢复 / 断点续传 / 退避重连 / 建连与空闲超时 / 可定制重连延迟 / 串行消费），另提供零 axios 依赖的 `fzkit/sse` 子路径
+- `fzkit@0.2.0`（含 SSE）已发布：`fzkit`、`fzkit/http-client`、`fzkit/sse` 三入口，ESM/CJS/类型声明齐全，491 个测试通过
+- 发布约定：变更同步写入 `packages/fzkit/CHANGELOG.md` 的 `[Unreleased]`；发布 = 版本 bump + 段落落日期 + `vX.Y.Z` tag，npm 发布（Trusted Publishing）与 GitHub Release 由 Actions 自动完成，已随 `v0.2.0` 验证
+- CI 与 `v*` tag 发布工作流已覆盖；README 含 SSE 会话感知与 OpenAI 兼容示例
 
-## P0 - 发布验证与业务迁移
+## P0 - 消费者验证与业务迁移
 
-- [ ] 在独立消费者项目中验证根入口、子路径、ESM、CJS 和 TypeScript 类型解析
-- [ ] 在实际业务仓库安装 `fzkit`，完成一次真实接入验证
-- [ ] 删除业务仓库中的重复 HTTP Client 实现，只保留 token 存储、刷新、登出和错误文案等装配逻辑
-- [ ] 下一版本使用与 package version 一致的 `vX.Y.Z` tag，验证 Trusted Publishing 自动发布流程
+- [x] 在独立项目安装 `fzkit@0.2.0`，验证三入口的 ESM/CJS/类型解析（node16 / bundler / TS5+7），以及 SSE 在真实服务端环境的行为（发现并修复 Content-Type 强转 bug）
+- [ ] 真实浏览器环境验证 SSE 行为（页面可见性、EventSource 兼容性等，需用户侧操作）
+- [ ] 在业务仓库真实接入，删除其重复的 HTTP Client 实现（仅保留 token 存储、刷新、登出与错误文案等装配逻辑）
 
-## P1 - 类型边界与发布流程
+## P1 - 类型边界与文档
 
-- [ ] 移除 `declare module "axios"` 全局类型扩展，避免 `dedupePolicy` 污染普通 axios 实例
-- [ ] 为请求级 `dedupePolicy` 设计仅作用于 `createHttpClient` 产物的类型方案
-- [ ] 增加消费者类型校验和相关回归测试
-- [x] 建立版本与 changelog 流程，明确版本修改、变更记录和 tag 顺序（约定：每次变更同步更新 `packages/fzkit/CHANGELOG.md` 的 `[Unreleased]`；发布 = 版本 bump + 段落落日期 + `vX.Y.Z` tag；GitHub Release 由发布工作流自动生成）
-- [ ] 增加最小消费者示例，覆盖 token 注入、refresh 和请求级关闭 dedupe
-- [ ] 根据真实接入结果补充兼容性说明、迁移文档和已知限制
+- [ ] 移除 `declare module "axios"` 全局类型扩展（`dedupePolicy` 会污染普通 axios 实例，已验证：普通 `axios.create` 接受该字段），为请求级 `dedupePolicy` 设计仅作用于 `createHttpClient` 产物的类型方案
+- [ ] 解决 `fzkit/sse` 类型依赖 DOM lib 的问题（已验证：纯 Node + `lib: ["es2022"]` 下 `HeadersInit` / `BodyInit` / `RequestMode` 等未定义；暂定文档化要求 `lib: ["dom"]`，或提供自包含类型）
+- [ ] 增加消费者类型校验与回归测试
+- [ ] 补充最小消费者示例（token 注入 / refresh / 请求级关闭 dedupe），并按真实接入结果补兼容性说明、迁移文档与已知限制
 
-## P2 - 后续演进
+## P2 - 后续演进（按接入反馈评估）
 
-- [ ] 根据接入反馈确认 Node.js、浏览器和 axios 的支持范围
-- [ ] 制定新增 package 的命名、导出、测试和发布约定
-- [ ] 根据实际复用需求评估 auth token storage adapter
-- [ ] 根据实际复用需求评估 TanStack Query helpers
-- [ ] 根据实际复用需求评估通用 result/error 工具
-- [ ] 有持续维护需求后再评估 playground 或文档站
+- [ ] 确认 Node.js、浏览器与 axios 的支持范围；制定新增 package 的命名、导出、测试与发布约定
+- [ ] 按需评估：auth token storage adapter、TanStack Query helpers、通用 result/error 工具、playground/文档站
+- [ ] 按需评估 SSE 增强：heartbeat、页面可见性处理、AI SDK 适配层（均已暂缓）
 
 ## 当前边界
 
-- 仓库保持 Yarn Workspaces monorepo，根 workspace 不发布
-- 当前只发布 `fzkit`，首个模块为 HTTP Client
-- `0.1.0` 保留现有 axios 全局类型扩展，后续独立处理
-- 暂不新增 package、playground、文档站或 Changesets
+- 仓库为 Yarn Workspaces monorepo，根 workspace 不发布；当前只发布 `fzkit` 一个 package（HTTP Client + SSE 两个子路径）
+- 现状保留 axios 全局类型扩展，待 P1 类型方案落地后移除
+- 不新增 package、playground、文档站或 Changesets，除非接入反馈提出需要
