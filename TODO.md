@@ -2,15 +2,15 @@
 
 ## 当前状态
 
-- `fzkit@0.1.0` 已发布到 npm
+- `fzkit@0.1.1` 已发布到 npm；`0.2.0`（SSE）版本与 CHANGELOG 在 `release/0.2.0` 分支就绪，待合并后打 `v0.2.0` tag 发布
 - npm Trusted Publisher 已配置
 - 根入口 `fzkit` 仅导出 `createHttpClient`
 - 完整 HTTP Client API 从 `fzkit/http-client` 导出
 - `axios` 由使用方通过 peer dependency `^1.7.0` 提供
 - 支持 ESM、CJS 和 TypeScript 声明文件
-- 类型检查、353 个测试、构建和 npm 包内容校验已通过
-- GitHub Actions 已覆盖 CI 和 `v*` tag 发布流程
-- SSE：`http.sse()` 会话感知订阅（鉴权恢复 / 断点续传 / 退避重连 / 建连与空闲超时 / 可定制重连延迟），另提供零 axios 依赖的 `fzkit/sse` 子路径
+- 类型检查、490 个测试、构建和 npm 包内容校验已通过
+- GitHub Actions 已覆盖 CI 和 `v*` tag 发布流程；发布时自动创建 GitHub Release（自动生成变更与贡献者列表 + CHANGELOG 对应段落）
+- SSE：`http.sse()` 会话感知订阅（鉴权恢复 / 断点续传 / 退避重连 / 建连与空闲超时 / 可定制重连延迟 / 串行消费），另提供零 axios 依赖的 `fzkit/sse` 子路径
 
 ## P0 - 发布验证与业务迁移
 
@@ -24,7 +24,7 @@
 - [ ] 移除 `declare module "axios"` 全局类型扩展，避免 `dedupePolicy` 污染普通 axios 实例
 - [ ] 为请求级 `dedupePolicy` 设计仅作用于 `createHttpClient` 产物的类型方案
 - [ ] 增加消费者类型校验和相关回归测试
-- [ ] 建立版本与 changelog 流程，明确版本修改、变更记录和 tag 顺序
+- [x] 建立版本与 changelog 流程，明确版本修改、变更记录和 tag 顺序（约定：每次变更同步更新 `packages/fzkit/CHANGELOG.md` 的 `[Unreleased]`；发布 = 版本 bump + 段落落日期 + `vX.Y.Z` tag；GitHub Release 由发布工作流自动生成）
 - [ ] 增加最小消费者示例，覆盖 token 注入、refresh 和请求级关闭 dedupe
 - [ ] 根据真实接入结果补充兼容性说明、迁移文档和已知限制
 

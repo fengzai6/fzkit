@@ -13,6 +13,7 @@ const SSE_RUNTIME_EXPORTS = ['SseError', 'createSseClient'];
 const REQUIRED_FILES = [
   'LICENSE',
   'README.md',
+  'CHANGELOG.md',
   'package.json',
   'dist/index.cjs',
   'dist/index.d.cts',
@@ -74,7 +75,9 @@ try {
   }
 
   const unexpectedFiles = filePaths.filter(
-    (path) => !['LICENSE', 'README.md', 'package.json'].includes(path) && !path.startsWith('dist/')
+    (path) =>
+      !['LICENSE', 'README.md', 'CHANGELOG.md', 'package.json'].includes(path) &&
+      !path.startsWith('dist/')
   );
 
   assert.deepEqual(unexpectedFiles, [], 'npm 包包含白名单之外的文件');

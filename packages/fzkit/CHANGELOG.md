@@ -1,0 +1,46 @@
+# Changelog
+
+本文件记录面向用户的变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+## [0.2.0] - 2026-08-16
+
+### Added
+
+- `http.sse()`：会话感知 SSE 订阅——每次连接重读主会话 token 与 `headersProvider`，401 经 refresh 自动恢复后重连；支持断点续传（`lastEventId` / `Last-Event-ID`）、指数退避重连、建连与空闲超时
+- 新 `fzkit/sse` 子路径：零 axios 依赖的独立传输层（`createSseClient` 与装配类型）
+- SSE 选项：`params`（axios 序列化语义）、`json`（请求体快捷序列化）、`sequentialMessages`（串行消费 + 背压）、`retryDelay`、`connectTimeoutMs`、`idleTimeoutMs`、`maxRetries`、`reconnect`、`signal`
+- `SseError` 运行时导出（携带 `status` 与最终请求 `url`）；`fzkit/http-client` 入口同步导出 SSE 类型
+- `SseSubscription.state`（connecting / open / retrying / closed）与 `lastEventId` 游标
+- 文档：SSE 完整用法示例、断点续传、独立传输层、OpenAI 兼容对话流
+
+### Changed
+
+- SSE 回调错误契约统一：`onOpen` 失败终态关闭；`onMessage` 出错仅上报不中断流；通知型回调异常忽略
+- 鉴权终态错误单次上报，且与 HTTP 路径一致走客户端级 `onError`
+- 服务端 `retry:` 提示仅约束 eof / idle 重连；error / transient 重连使用指数退避
+- `http.sse()` 与 `http.get()` 采用同一 URL 拼接与 params 序列化语义
+- HTTP 与 SSE 共享 token 获取 / 主动刷新装配逻辑（行为不变）
+
+### Fixed
+
+- `onRetry` 内调用 `close()` 后订阅"复活"继续重连
+- 流中断（非订阅来源的 AbortError）导致订阅静默挂死
+- URL 解析失败（非法 baseURL / resolveUrl 抛错）被当作网络错误无限重连
+- `close()` 不释放订阅级 abort 监听，共享 signal 场景监听器累积
+- `retryDelay` 与 `onRetry` 失败计数索引不一致（统一为 1-based attempt）
+- `maxRetries` 耗尽时终态 `onError` 丢失 HTTP status
+
+## [0.1.1] - 2026-08-04
+
+### Changed
+
+- 鉴权恢复边界加固：显式鉴权隔离、refresh 边界硬化、并发刷新合并
+- 提取会话恢复与鉴权纯函数（行为不变）
+
+## [0.1.0] - 2026-07-20
+
+### Added
+
+- 首个 npm 发布：`createHttpClient`（token 注入、401 自动刷新、通用重试、in-flight GET 请求合并），ESM / CJS / TypeScript 声明，`fzkit/http-client` 子路径
