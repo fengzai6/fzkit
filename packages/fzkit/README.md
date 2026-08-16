@@ -430,7 +430,7 @@ await http.post('/auth/login', body);
 const http = createHttpClient({
   axiosConfig: { baseURL: 'https://api.example.com/v1' },
   getAccessToken: () => store.token,
-  refreshAccessToken: () => refreshToken(),           // 401 自动恢复后用新 token 重连
+  refreshAccessToken: () => refreshToken(), // 401 自动恢复后用新 token 重连
   headersProvider: () => ({ 'x-device-id': deviceId }),
   onAuthFailure: () => logout(),
   onError: (error, { type }) => console.error(type, error), // 鉴权终态错误走客户端级 onError
@@ -438,13 +438,13 @@ const http = createHttpClient({
 
 const sub = http.sse('/chat/stream', {
   method: 'POST',
-  json: { model, messages },        // 自动 JSON.stringify 并补 application/json
-  params: { conversationId },       // → /chat/stream?conversationId=…（axios 序列化语义）
+  json: { model, messages }, // 自动 JSON.stringify 并补 application/json
+  params: { conversationId }, // → /chat/stream?conversationId=…（axios 序列化语义）
 
-  lastEventId: savedCursor,         // 断点续传：每次（重）连都带 Last-Event-ID
-  connectTimeoutMs: 10_000,         // 建连超时 → 可恢复重连
-  idleTimeoutMs: 60_000,            // open 后 60s 无字节 → 判定断线重连
-  maxRetries: 10,                   // 收到消息会归零重试计数
+  lastEventId: savedCursor, // 断点续传：每次（重）连都带 Last-Event-ID
+  connectTimeoutMs: 10_000, // 建连超时 → 可恢复重连
+  idleTimeoutMs: 60_000, // open 后 60s 无字节 → 判定断线重连
+  maxRetries: 10, // 收到消息会归零重试计数
 
   onOpen: (response) => {
     console.log(response.status, sub.state); // sub.state === 'open'
@@ -455,7 +455,7 @@ const sub = http.sse('/chat/stream', {
   },
   onRetry({ attempt, delayMs, reason }) {
     console.log(`${reason}，${delayMs}ms 后第 ${attempt} 次重连`);
-    if (attempt > 5) sub.close();   // 在 onRetry 内调用 close() 可中止本次重连
+    if (attempt > 5) sub.close(); // 在 onRetry 内调用 close() 可中止本次重连
   },
   onError(error) {
     console.error(error.message, error.status, error.url); // SseError 带 url/status
@@ -465,9 +465,9 @@ const sub = http.sse('/chat/stream', {
   },
 });
 
-sub.state;        // 'connecting' | 'open' | 'retrying' | 'closed'（连接状态指示）
-sub.lastEventId;  // 最新确认游标，可持久化
-sub.close();      // 手动关闭：onClose 收到 'manual'，只触发一次
+sub.state; // 'connecting' | 'open' | 'retrying' | 'closed'（连接状态指示）
+sub.lastEventId; // 最新确认游标，可持久化
+sub.close(); // 手动关闭：onClose 收到 'manual'，只触发一次
 ```
 
 - 支持 `GET`、`POST`、`params`（axios 序列化语义）和受控的 Fetch 字段；现代浏览器可直接使用，Node.js 18+ 内置 fetch 可直接使用，更早版本需注入兼容的 `fetch`。
@@ -498,6 +498,56 @@ subscription.lastEventId; // 当前已确认的事件 id（服务端 id 或播�
 ```
 
 每次（重）连都会带上 `Last-Event-ID`，服务端按游标续传。
+
+### AI 对话流（OpenAI 兼容）
+
+`http.sse` 天然匹配 OpenAI Chat Completions 的流式形态（POST + `text/event-stream` + 逐条 `data: <JSON>`）：
+
+```ts
+const openai = createHttpClient({
+  axiosConfig: { baseURL: 'https://api.openai.com/v1' },
+  getAccessToken: () => apiKey, // 自动注入 Authorization: Bearer <apiKey>
+});
+
+function streamChat(messages: Array<{ role: string; content: string }>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let full = '';
+    const sub = openai.sse('/chat/completions', {
+      method: 'POST',
+      json: {
+        model: 'gpt-4o',
+        messages,
+        stream: true,
+        stream_options: { include_usage: true },
+      },
+      // LLM 流重放成本高（重复计费 + 重复输出）：关闭自动重连，由调用方决定何时重试
+      reconnect: false,
+      idleTimeoutMs: 60_000,
+      onOpen(response) {
+        console.log(response.headers.get('x-request-id')); // 排障用
+      },
+      onMessage({ data }) {
+        if (data === '[DONE]') return sub.close(); // 流结束哨兵
+        const chunk = JSON.parse(data); // data 是原始 JSON 字符串
+        const delta = chunk.choices?.[0]?.delta?.content;
+        if (delta) full += delta;
+        if (chunk.choices?.[0]?.finish_reason === 'stop') sub.close();
+        // include_usage 时结尾还有一条 choices 为空的 usage chunk，可选读 chunk.usage
+      },
+      onError(error) {
+        reject(error);
+      },
+      onClose(reason) {
+        resolve(full); // 可结合 reason 判断流是否完整结束（manual/stop 为正常）
+      },
+    });
+  });
+}
+```
+
+- 静态 key 用 `getAccessToken` 注入即可，无需手写 header；自建网关的短期 token 可配 `refreshAccessToken`，401 自动恢复后重连。
+- 同形态的 OpenAI 兼容服务（DeepSeek / Ollama / LM Studio 等）复用同一段代码，换 `baseURL` 与 `model` 即可。
+- `data` 保持原始字符串、`JSON.parse` 由调用方完成：不同服务的 chunk 形状不同，自动解析容易误导；需要时自己包 3 行即可。
 
 ### 独立使用（零 axios 依赖）
 
