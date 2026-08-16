@@ -6,7 +6,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 jobs:
@@ -36,3 +36,31 @@ jobs:
       - name: Publish to npm
         working-directory: packages/fzkit
         run: npm publish --access public --provenance
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./packages/fzkit/package.json').version")
+          gh release create "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --title "fzkit v$VERSION"
+
+          # 把 CHANGELOG 中当前版本的人工条目置顶，下方保留自动生成的
+          # 变更流水与 Contributors / New Contributors 列表
+          SECTION=$(mktemp)
+          awk -v pat="## [$VERSION]" '
+            on == 1 && index($0, "## [") == 1 { exit }
+            on == 1 { print }
+            index($0, pat) == 1 { on = 1 }
+          ' packages/fzkit/CHANGELOG.md > "$SECTION"
+
+          if [ -s "$SECTION" ]; then
+            {
+              cat "$SECTION"
+              echo ""
+              echo "---"
+              gh release view "$GITHUB_REF_NAME" --json body --jq .body
+            } > release-notes.md
+            gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md
+          fi
