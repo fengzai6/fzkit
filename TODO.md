@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-- `fzkit@0.2.0`（含 SSE）已发布：`fzkit`、`fzkit/http-client`、`fzkit/sse` 三入口，ESM/CJS/类型声明齐全，491 个测试通过
+- `fzkit@0.2.0`（含 SSE）已发布：`fzkit`、`fzkit/http-client`、`fzkit/sse` 三入口，ESM/CJS/类型声明齐全，497 个测试通过
 - 发布约定：变更同步写入 `packages/fzkit/CHANGELOG.md` 的 `[Unreleased]`；发布 = 版本 bump + 段落落日期 + `vX.Y.Z` tag，npm 发布（Trusted Publishing）与 GitHub Release 由 Actions 自动完成，已随 `v0.2.0` 验证
 - CI 与 `v*` tag 发布工作流已覆盖；README 含 SSE 会话感知与 OpenAI 兼容示例
 
@@ -16,7 +16,7 @@
 
 - [x] 移除 `declare module "axios"` 全局类型扩展（`dedupePolicy` 不再污染普通 axios 实例；`FzkitAxiosRequestConfig` + 实例方法类型交叉 + 拦截器品牌化，含类型回归测试）
 - [x] 解决 `fzkit/sse` 类型依赖 DOM lib 的问题（改为从 `typeof fetch` 的 RequestInit 结构化提取；已验证纯 Node + `lib: ["es2022"]` 可消费 `fzkit/sse` 与 `fzkit/http-client`）
-- [ ] 增加消费者类型校验与回归测试
+- [x] 增加消费者类型校验与回归测试（`tests/types/dedupe-types.test.ts` 正反用例 + 独立消费者项目五配置矩阵）
 - [ ] 补充最小消费者示例（token 注入 / refresh / 请求级关闭 dedupe），并按真实接入结果补兼容性说明、迁移文档与已知限制
 
 ## P2 - 后续演进（按接入反馈评估）
@@ -28,5 +28,5 @@
 ## 当前边界
 
 - 仓库为 Yarn Workspaces monorepo，根 workspace 不发布；当前只发布 `fzkit` 一个 package（HTTP Client + SSE 两个子路径）
-- 现状保留 axios 全局类型扩展，待 P1 类型方案落地后移除
+- axios 全局类型扩展已移除（类型层 breaking，将随 0.3.0 发布）；0.2.0 仍保留该扩展
 - 不新增 package、playground、文档站或 Changesets，除非接入反馈提出需要
