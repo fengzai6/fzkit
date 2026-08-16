@@ -1,9 +1,16 @@
 import { createParser } from 'eventsource-parser';
 import type { SseOptions, SseRetryReason, SseSubscription } from './types';
-import { assertReplayableBody, createSseError, getReconnectDelay, resolveSseUrl } from './utils';
+import {
+  assertReplayableBody,
+  createSseError,
+  resolveReconnectDelay,
+  resolveSseUrl,
+} from './utils';
 
 export type SseUnauthorizedDecision =
-  { type: 'retry'; token: string } | { type: 'close' } | { type: 'transient' };
+  | { type: 'retry'; token: string }
+  | { type: 'close'; /** 会话层已上报过终态错误，传输层不再重复上报 401 */ reported?: boolean }
+  | { type: 'transient' };
 
 export interface SseAuthSession {
   /** 401 时决策下一步：retry(token) / close / transient。鉴权恢复状态由会话层持有。 */
@@ -44,9 +51,6 @@ export interface SsePreparedRequest {
   /** 建连前终态失败（如主动 refresh 鉴权失败）；不发请求、不重连 */
   terminalError?: unknown;
 }
-
-/** 服务端 retry: 提示的上限，避免荒谬值导致永久失联 */
-const MAX_SERVER_RETRY_MS = 300_000;
 
 const discardBody = (response: Response) => {
   try {
@@ -142,8 +146,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         if (lastError !== undefined) reportError(lastError);
         return close('max-retries');
       }
-      const backoff = getReconnectDelay(retries);
-      const delay = Math.min(Math.max(backoff, serverRetryMs ?? 0), MAX_SERVER_RETRY_MS);
+      const delay = resolveReconnectDelay(reason, retries, serverRetryMs);
       retries++;
       notifyRetry({ attempt: retries, delayMs: delay, reason });
       timer = (dependencies.setTimeout ?? setTimeout)(() => void connect(), delay);
@@ -157,6 +160,8 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       activeController = new AbortController();
       let preparing = true;
       idleTriggered = false;
+      // retry: 提示只约束"当前连接"结束后的重连时机，新连接重新采集
+      serverRetryMs = undefined;
       const pendingRecoveryToken = recoveryToken;
       recoveryToken = undefined;
 
@@ -216,7 +221,8 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
             return void connect();
           }
           if (decision.type === 'transient') return schedule('transient');
-          if (!closed) {
+          // 会话层已通过 onError 上报终态错误时不重复上报（避免同一失败双触发）
+          if (!closed && !decision.reported) {
             reportError(
               new Error(`SSE request failed with status ${response.status}`),
               response.status
@@ -252,13 +258,18 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         // 成功建流后复位会话层鉴权恢复状态，允许长连接后续 401 再次恢复
         authSession?.onConnected();
 
+        // 读取流之前等待 onOpen 完成：同步 throw 与异步 rejection 统一视为建连失败
         try {
-          const result = options.onOpen?.(response);
-          if (result && typeof result.then === 'function') void result.catch(() => {});
+          await options.onOpen?.(response);
         } catch (error) {
-          reportError(error);
+          if (!closed) reportError(error);
           discardBody(response);
           return close('error');
+        }
+
+        if (closed) {
+          discardBody(response);
+          return;
         }
 
         const reader = response.body.getReader();
@@ -267,17 +278,23 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         const parser = createParser({
           onEvent(event) {
             if (event.id !== undefined) lastEventId = event.id;
+            // 连接健康度按事件到达归零，与处理器是否成功无关
+            retries = 0;
+            lastError = undefined;
             try {
               const result = options.onMessage?.({
                 id: event.id,
                 event: event.event ?? 'message',
                 data: event.data,
               });
-              if (result && typeof result.then === 'function') void result.catch(() => {});
-              retries = 0;
-              lastError = undefined;
-            } catch (error) {
-              fatal = error;
+              // 处理器错误（同步 throw / 异步 rejection）上报 onError，但不中断流
+              if (result && typeof result.then === 'function') {
+                void result.catch((handlerError: unknown) => {
+                  if (!closed) reportError(handlerError);
+                });
+              }
+            } catch (handlerError) {
+              reportError(handlerError);
             }
           },
           onRetry(retry) {

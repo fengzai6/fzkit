@@ -216,17 +216,20 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
               explicitAuthorization: state.explicitAuthorization,
             })
           )
+            // 显式鉴权 / 跳过 refresh 的 401：不做会话副作用，由传输层上报原始 401
             return { type: 'close' };
           if (!sessionRecovery.isRefreshEnabled()) {
+            let reported = false;
             try {
               const authError = new Error(
                 `SSE request failed with status ${resolvedOptions.unauthorizedStatusCode}`
               );
               await applyAuthFailure(authError, 'request');
+              reported = true;
             } catch {
-              // SSE 侧吞掉鉴权副作用错误，避免掉进传输层 schedule()
+              // 副作用回调自身抛错时吞掉保证 close 语义；不标记 reported，由传输层兜底上报
             }
-            return { type: 'close' };
+            return { type: 'close', reported };
           }
           const recovery = await sessionRecovery.recoverUnauthorized({
             usedToken: state.usedToken,
@@ -244,7 +247,9 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
             recovery.type === SESSION_RECOVERY_RESULT.authFailure ||
             recovery.type === SESSION_RECOVERY_RESULT.loginExpired
           ) {
-            // 执行鉴权失败副作用，但绝不 throw 进 SSE 传输 catch → schedule()
+            // 终态错误只上报一次：refresh 管线已上报（handled）则直接标记，否则这里补发
+            let reported =
+              recovery.type === SESSION_RECOVERY_RESULT.authFailure && recovery.handled;
             try {
               if (recovery.type === SESSION_RECOVERY_RESULT.loginExpired || !recovery.handled) {
                 const authError = new Error(
@@ -254,10 +259,12 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
                         DEFAULT_MESSAGES.refreshTokenExpired)
                 );
                 await applyAuthFailure(authError, 'refresh');
+                reported = true;
               }
             } catch {
               // 吞掉，保证 close 语义
             }
+            return { type: 'close', reported };
           }
           return { type: 'close' };
         },

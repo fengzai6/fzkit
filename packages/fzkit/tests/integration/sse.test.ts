@@ -13,6 +13,18 @@ describe('SSE subscription', () => {
     expect(http.sse).toBeTypeOf('function');
   });
 
+  it('相对 URL 解析与 axios combineURLs 一致（baseURL 无尾斜杠也不丢路径）', async () => {
+    const fetch = createFetchSequence([createSseResponse([])]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.test/v1' },
+      getAccessToken: async () => 'token',
+    });
+
+    http.sse('events', { fetch, reconnect: false });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(fetch.mock.calls[0]?.[0]).toBe('https://api.test/v1/events');
+  });
+
   it('SSE 合并 defaults、调用方与 provider headers，并注入主会话 token', async () => {
     const fetch = createFetchSequence([createSseResponse([])]);
     const http = createHttpClient({
@@ -161,11 +173,13 @@ describe('SSE subscription', () => {
     }
   });
 
-  it('refresh 鉴权失败时 onAuthFailure 一次、关闭且不传输重连', async () => {
+  it('refresh 鉴权失败时 onAuthFailure 一次、onError 一次、关闭且不传输重连', async () => {
     const refreshAccessToken = vi.fn(async () => {
       throw Object.assign(new Error('refresh 401'), { response: { status: 401 } });
     });
     const onAuthFailure = vi.fn();
+    const clientOnError = vi.fn();
+    const subscriptionOnError = vi.fn();
     const onClose = vi.fn();
     const fetch = createFetchSequence([new Response(null, { status: 401 })]);
     const http = createHttpClient({
@@ -173,12 +187,20 @@ describe('SSE subscription', () => {
       getAccessToken: async () => 'old-token',
       refreshAccessToken,
       onAuthFailure,
+      onError: clientOnError,
       isRefreshFailure: () => true,
     });
 
-    http.sse('/events', { fetch, onClose, reconnect: true });
+    http.sse('/events', { fetch, onClose, onError: subscriptionOnError, reconnect: true });
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
     expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    // 终态错误只上报一次，且与 HTTP 一致走客户端级 onError；订阅级不重复补发
+    expect(clientOnError).toHaveBeenCalledTimes(1);
+    expect(clientOnError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Refresh token is invalid or expired' }),
+      expect.objectContaining({ type: 'refresh' })
+    );
+    expect(subscriptionOnError).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledTimes(1);
     // 给 schedule 一点机会；若误 schedule，后续 tick 会多一次 fetch
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -204,10 +226,12 @@ describe('SSE subscription', () => {
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
   });
 
-  it('显式 auth 与 skipRefreshUrl 的 401 不 refresh 也不触发 onAuthFailure', async () => {
+  it('显式 auth 与 skipRefreshUrl 的 401 不 refresh、不触发 onAuthFailure，各上报一次', async () => {
     const refreshAccessToken = vi.fn(async () => 'new-token');
     const onAuthFailure = vi.fn();
     const response = new Response(null, { status: 401 });
+    const onErrorExplicit = vi.fn();
+    const onErrorSkip = vi.fn();
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
       getAccessToken: async () => 'session-token',
@@ -219,10 +243,24 @@ describe('SSE subscription', () => {
     http.sse('/events', {
       fetch: createFetchSequence([response]),
       headers: { Authorization: 'third-party' },
+      onError: onErrorExplicit,
+      reconnect: false,
     });
-    http.sse('/auth/events', { fetch: createFetchSequence([response]) });
-    await vi.waitFor(() => expect(refreshAccessToken).not.toHaveBeenCalled());
+    http.sse('/auth/events', {
+      fetch: createFetchSequence([response]),
+      onError: onErrorSkip,
+      reconnect: false,
+    });
+    await vi.waitFor(() => expect(onErrorExplicit).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(onErrorSkip).toHaveBeenCalledTimes(1));
+    expect(refreshAccessToken).not.toHaveBeenCalled();
     expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(onErrorExplicit).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'SSE request failed with status 401', status: 401 })
+    );
+    expect(onErrorSkip).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'SSE request failed with status 401', status: 401 })
+    );
   });
 
   it('解析默认 message event，并在 close 后只调用一次 onClose', async () => {
@@ -319,7 +357,7 @@ describe('SSE subscription', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it('尊重服务端 retry: 字段作为重连下限', async () => {
+  it('eof 重连尊重服务端 retry: 提示', async () => {
     const fetch = createFetchSequence([
       createSseResponse(['retry: 5000\n\n']),
       createSseResponse([]),
@@ -338,6 +376,84 @@ describe('SSE subscription', () => {
     const subscription = sse('/events', {});
     await vi.waitFor(() => expect(scheduled).toHaveLength(1));
     expect(scheduled[0]?.delay).toBe(5000);
+    subscription.close();
+  });
+
+  it('网络错误重连只用指数退避，不受服务端 retry: 提示抬升', async () => {
+    const fetch = createFetchSequence([
+      createSseResponse(['retry: 60000\n\n']),
+      new Error('network down'),
+    ]);
+    const scheduled: Array<{ callback: () => void; delay: number }> = [];
+    const sse = createSseClient({
+      fetch,
+      baseURL: 'https://api.test',
+      setTimeout: (callback, delay) => {
+        scheduled.push({ callback, delay });
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: vi.fn(),
+    });
+
+    const subscription = sse('/events', {});
+    await vi.waitFor(() => expect(scheduled).toHaveLength(1));
+    expect(scheduled[0]?.delay).toBe(60000);
+    scheduled[0]?.callback();
+    await vi.waitFor(() => expect(scheduled).toHaveLength(2));
+    expect(scheduled[1]?.delay).toBe(2000);
+    subscription.close();
+  });
+
+  it('retry: 提示不跨连接残留，新连接未发送提示时退回指数退避', async () => {
+    const fetch = createFetchSequence([
+      createSseResponse(['retry: 60000\n\n']),
+      createSseResponse([]),
+    ]);
+    const scheduled: Array<{ callback: () => void; delay: number }> = [];
+    const sse = createSseClient({
+      fetch,
+      baseURL: 'https://api.test',
+      setTimeout: (callback, delay) => {
+        scheduled.push({ callback, delay });
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: vi.fn(),
+    });
+
+    const subscription = sse('/events', {});
+    await vi.waitFor(() => expect(scheduled).toHaveLength(1));
+    expect(scheduled[0]?.delay).toBe(60000);
+    scheduled[0]?.callback();
+    await vi.waitFor(() => expect(scheduled).toHaveLength(2));
+    expect(scheduled[1]?.delay).toBe(2000);
+    subscription.close();
+  });
+
+  it('空闲超时重连使用服务端 retry: 提示', async () => {
+    const fetch = vi.fn(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('retry: 7000\n\n'));
+              init?.signal?.addEventListener(
+                'abort',
+                () => controller.error(new DOMException('The operation was aborted', 'AbortError')),
+                { once: true }
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        )
+    );
+    const onRetry = vi.fn();
+    const subscription = createSseClient({ fetch })('/events', { idleTimeoutMs: 20, onRetry });
+
+    await vi.waitFor(() =>
+      expect(onRetry).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'idle', delayMs: 7000 })
+      )
+    );
     subscription.close();
   });
 
@@ -410,5 +526,111 @@ describe('SSE subscription', () => {
     expect(onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: 'SSE request failed with status 500' })
     );
+  });
+
+  it('onOpen 同步 throw 视为建连失败：上报 onError 并终态关闭', async () => {
+    const fetch = createFetchSequence([createSseResponse(['data: x\n\n'])]);
+    const onError = vi.fn();
+    const onClose = vi.fn();
+    const onMessage = vi.fn();
+    const sse = createSseClient({ fetch });
+
+    sse('/events', {
+      reconnect: false,
+      onOpen: () => {
+        throw new Error('setup boom');
+      },
+      onError,
+      onClose,
+      onMessage,
+    });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'setup boom' }));
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it('onOpen 异步 rejection 同样视为建连失败', async () => {
+    const fetch = createFetchSequence([createSseResponse(['data: x\n\n'])]);
+    const onError = vi.fn();
+    const onClose = vi.fn();
+    const onMessage = vi.fn();
+    const sse = createSseClient({ fetch });
+
+    sse('/events', {
+      reconnect: false,
+      onOpen: async () => {
+        throw new Error('async setup boom');
+      },
+      onError,
+      onClose,
+      onMessage,
+    });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'async setup boom' }));
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it('onMessage 同步 throw 经 onError 上报但不中断流', async () => {
+    const fetch = createFetchSequence([createSseResponse(['data: one\n\n', 'data: two\n\n'])]);
+    const onError = vi.fn();
+    const onClose = vi.fn();
+    let calls = 0;
+    const onMessage = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) throw new Error('handler boom');
+    });
+    const sse = createSseClient({ fetch });
+
+    sse('/events', { reconnect: false, onMessage, onError, onClose });
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(2));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'handler boom' }));
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('reconnect-disabled'));
+  });
+
+  it('onMessage 异步 rejection 经 onError 上报但不中断流', async () => {
+    const fetch = createFetchSequence([createSseResponse(['data: one\n\n', 'data: two\n\n'])]);
+    const onError = vi.fn();
+    const onClose = vi.fn();
+    let calls = 0;
+    const onMessage = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(new Error('async handler boom'));
+    });
+    const sse = createSseClient({ fetch });
+
+    sse('/events', { reconnect: false, onMessage, onError, onClose });
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'async handler boom' })
+    );
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('reconnect-disabled'));
+  });
+
+  it('未配置 refresh 时 401 只上报一次终态错误（客户端级 onError）', async () => {
+    const onAuthFailure = vi.fn();
+    const clientOnError = vi.fn();
+    const subscriptionOnError = vi.fn();
+    const onClose = vi.fn();
+    const fetch = createFetchSequence([new Response(null, { status: 401 })]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.test' },
+      getAccessToken: async () => 'token',
+      onAuthFailure,
+      onError: clientOnError,
+    });
+
+    http.sse('/events', { fetch, onError: subscriptionOnError, onClose, reconnect: false });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
+    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    expect(clientOnError).toHaveBeenCalledTimes(1);
+    expect(clientOnError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'SSE request failed with status 401' }),
+      expect.objectContaining({ type: 'request' })
+    );
+    expect(subscriptionOnError).not.toHaveBeenCalled();
   });
 });

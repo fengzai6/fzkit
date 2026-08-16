@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ROOT_RUNTIME_EXPORTS = ['createHttpClient'];
-const HTTP_CLIENT_RUNTIME_EXPORTS = ['TokenRefreshManager', 'createHttpClient'];
+const HTTP_CLIENT_RUNTIME_EXPORTS = ['SseError', 'TokenRefreshManager', 'createHttpClient'];
 const REQUIRED_FILES = [
   'LICENSE',
   'README.md',
