@@ -22,12 +22,11 @@ import {
 import {
   extractBareAccessToken,
   formatAccessToken,
-  isTokenExpiringSoon,
-  normalizeTokenResult,
   resolveAuthFingerprint,
   resolveExplicitAuthIntent,
   sanitizeProviderHeaders,
 } from './utils/token';
+import { buildRecoveryTerminalError, resolveSessionAuthorization } from './utils/session-auth';
 
 export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult>(
   options: HttpClientOptions<T>
@@ -158,29 +157,23 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
           value: formatAccessToken(resolvedOptions.accessTokenPrefix, recoveryToken),
         };
       } else if (!explicitIntent.isExplicit) {
-        let tokenResult = await resolvedOptions.getAccessToken();
-        const tokenDetails = normalizeTokenResult(tokenResult);
-        if (
-          sessionRecovery.isRefreshEnabled() &&
-          tokenDetails.token &&
-          tokenDetails.expiresAt &&
-          resolvedOptions.refreshBufferMs > 0 &&
-          isTokenExpiringSoon(tokenDetails.expiresAt, resolvedOptions.refreshBufferMs) &&
-          !shouldSkipRefreshUrl(resolvedOptions.skipRefreshUrls, requestUrl)
-        ) {
-          const refreshResult = await sessionRecovery.refresh();
-          if (refreshResult.type === 'success') {
-            tokenResult = await resolvedOptions.getAccessToken();
-          } else if (refreshResult.type === SESSION_RECOVERY_RESULT.authFailure) {
-            // 主动 refresh 鉴权失败：不带旧 token 建连
-            terminalError = refreshResult.error ?? new Error(DEFAULT_MESSAGES.refreshTokenExpired);
-          }
-        }
-        const token = normalizeTokenResult(tokenResult).token;
-        if (!terminalError && token) {
+        // 与 HTTP 路径共享 token 获取 + 主动刷新装配；SSE 建连需阻塞式刷新保证新 token
+        const resolved = await resolveSessionAuthorization(
+          {
+            getAccessToken: resolvedOptions.getAccessToken,
+            refreshEnabled: sessionRecovery.isRefreshEnabled(),
+            refreshBufferMs: resolvedOptions.refreshBufferMs,
+            skipRefreshUrls: resolvedOptions.skipRefreshUrls,
+            refresh: () => sessionRecovery.refresh(),
+            refreshMode: 'await',
+          },
+          requestUrl
+        );
+        terminalError = resolved.terminalError;
+        if (!terminalError && resolved.token) {
           authorization = {
             name: accessTokenHeaderName,
-            value: formatAccessToken(resolvedOptions.accessTokenPrefix, token),
+            value: formatAccessToken(resolvedOptions.accessTokenPrefix, resolved.token),
           };
         }
       }
@@ -252,11 +245,9 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
               recovery.type === SESSION_RECOVERY_RESULT.authFailure && recovery.handled;
             try {
               if (recovery.type === SESSION_RECOVERY_RESULT.loginExpired || !recovery.handled) {
-                const authError = new Error(
-                  recovery.type === SESSION_RECOVERY_RESULT.loginExpired
-                    ? (resolvedOptions.errorMessages?.loginExpired ?? DEFAULT_MESSAGES.loginExpired)
-                    : (resolvedOptions.errorMessages?.refreshTokenExpired ??
-                        DEFAULT_MESSAGES.refreshTokenExpired)
+                const authError = buildRecoveryTerminalError(
+                  recovery.type,
+                  resolvedOptions.errorMessages
                 );
                 await applyAuthFailure(authError, 'refresh');
                 reported = true;
@@ -340,10 +331,10 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     }
 
     if (recovery.type === SESSION_RECOVERY_RESULT.loginExpired) {
-      const authError = new Error(
-        resolvedOptions.errorMessages?.loginExpired ?? DEFAULT_MESSAGES.loginExpired
+      throw await applyAuthFailure(
+        buildRecoveryTerminalError(recovery.type, resolvedOptions.errorMessages),
+        'refresh'
       );
-      throw await applyAuthFailure(authError, 'refresh');
     }
 
     if (
@@ -433,25 +424,20 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     const needToken = !explicitIntent.isExplicit && headers.get(accessTokenHeaderName) == null;
 
     if (needToken) {
-      const tokenResult = await resolvedOptions.getAccessToken();
-      const { token, expiresAt } = normalizeTokenResult(tokenResult);
+      // 与 SSE 路径共享 token 获取 + 主动刷新装配；HTTP 请求用 fire-and-forget 不阻塞
+      const { token } = await resolveSessionAuthorization(
+        {
+          getAccessToken: resolvedOptions.getAccessToken,
+          refreshEnabled: sessionRecovery.isRefreshEnabled(),
+          refreshBufferMs: resolvedOptions.refreshBufferMs,
+          skipRefreshUrls: resolvedOptions.skipRefreshUrls,
+          refresh: () => sessionRecovery.refresh(),
+          refreshMode: 'notify',
+        },
+        config.url ?? ''
+      );
 
       if (token) {
-        // 主动刷新：token 即将过期时异步触发刷新，不阻塞当前请求
-        if (
-          sessionRecovery.isRefreshEnabled() &&
-          expiresAt &&
-          !shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config)
-        ) {
-          const bufferMs = resolvedOptions.refreshBufferMs;
-
-          if (bufferMs > 0 && isTokenExpiringSoon(expiresAt, bufferMs)) {
-            // fire-and-forget：refreshAccessToken 内部已调用 onError/onAuthFailure
-            // 这里仅吞掉 rejection，避免 unhandledrejection，且不阻塞当前请求
-            void sessionRecovery.refresh();
-          }
-        }
-
         headers.set(accessTokenHeaderName, formatAccessToken(accessTokenPrefix, token));
         config.__accessTokenUsed = token;
         config.__tokenInjected = true;

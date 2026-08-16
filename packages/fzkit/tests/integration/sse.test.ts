@@ -357,6 +357,39 @@ describe('SSE subscription', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('流在读取中断开（body 以 AbortError 失败）会按 error 重连而不是静默挂死', async () => {
+    const fetch = createFetchSequence([
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new DOMException('The operation was aborted', 'AbortError'));
+          },
+        }),
+        { headers: { 'content-type': 'text/event-stream' } }
+      ),
+      createSseResponse([]),
+    ]);
+    const scheduled: Array<() => void> = [];
+    const onRetry = vi.fn();
+    const sse = createSseClient({
+      fetch,
+      setTimeout: (callback) => {
+        scheduled.push(callback);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: vi.fn(),
+    });
+
+    const subscription = sse('/events', { onRetry });
+    await vi.waitFor(() =>
+      expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ reason: 'error' }))
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    scheduled.shift()!();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    subscription.close();
+  });
+
   it('eof 重连尊重服务端 retry: 提示', async () => {
     const fetch = createFetchSequence([
       createSseResponse(['retry: 5000\n\n']),

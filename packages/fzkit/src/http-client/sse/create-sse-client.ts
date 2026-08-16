@@ -1,5 +1,5 @@
 import { createParser } from 'eventsource-parser';
-import type { SseOptions, SseRetryReason, SseSubscription } from './types';
+import type { SseCloseReason, SseOptions, SseRetryReason, SseSubscription } from './types';
 import {
   assertReplayableBody,
   createSseError,
@@ -58,6 +58,25 @@ const discardBody = (response: Response) => {
   } catch {}
 };
 
+/**
+ * 订阅生命周期状态机：
+ * - connecting：建连中（含 401 鉴权恢复的立即重连）
+ * - open：流已建立，读取中
+ * - retrying：等待重连计时器
+ * - closed：终态，不再有任何连接/计时器动作
+ */
+type LifecycleState = 'connecting' | 'open' | 'retrying' | 'closed';
+
+/** 单次连接尝试的上下文：随连接结束销毁，避免闭包级临时变量跨连接互相污染 */
+interface ConnectionAttempt {
+  controller: AbortController;
+  preparing: boolean;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  idleTriggered: boolean;
+  explicitAuthorization: boolean;
+  skipRefresh: boolean;
+}
+
 export const createSseClient = (dependencies: CreateSseClientDependencies) => {
   return (url: string, options: SseOptions = {}): SseSubscription => {
     const fetchImplementation = options.fetch ?? dependencies.fetch ?? globalThis.fetch;
@@ -66,50 +85,50 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
 
     assertReplayableBody(options.body, reconnect);
 
-    let closed = false;
+    // —— 订阅级状态（跨连接持久）——
+    let state: LifecycleState = 'connecting';
     let closeCalled = false;
-    let activeController: AbortController | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    let idleTriggered = false;
-
     let lastEventId: string | undefined = options.lastEventId;
     let retries = 0;
     let lastError: unknown;
     let serverRetryMs: number | undefined;
     let usedToken = '';
-    let explicitAuthorization = false;
-    let skipRefresh = false;
-    let recoveryToken: string | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let activeAttempt: ConnectionAttempt | undefined;
 
     const authSession = dependencies.createAuthSession?.();
 
-    const clearIdleTimer = () => {
-      if (idleTimer) {
-        (dependencies.clearTimeout ?? clearTimeout)(idleTimer);
-        idleTimer = undefined;
+    // 经函数读取状态：闭包（timer / abort 监听）会异步改写 state，
+    // 函数调用同时避免 TS 在 connect 内错误收窄该变量
+    const isClosed = () => state === 'closed';
+
+    const clearIdleTimer = (attempt: ConnectionAttempt | undefined) => {
+      if (attempt?.idleTimer) {
+        (dependencies.clearTimeout ?? clearTimeout)(attempt.idleTimer);
+        attempt.idleTimer = undefined;
       }
     };
 
-    const armIdleTimer = () => {
-      clearIdleTimer();
+    const armIdleTimer = (attempt: ConnectionAttempt) => {
+      clearIdleTimer(attempt);
       if (options.idleTimeoutMs && options.idleTimeoutMs > 0) {
-        idleTimer = (dependencies.setTimeout ?? setTimeout)(() => {
-          idleTriggered = true;
-          activeController?.abort();
+        attempt.idleTimer = (dependencies.setTimeout ?? setTimeout)(() => {
+          attempt.idleTriggered = true;
+          attempt.controller.abort();
         }, options.idleTimeoutMs);
       }
     };
 
-    const close = (
-      reason: 'manual' | 'signal' | 'error' | 'reconnect-disabled' | 'max-retries'
-    ) => {
+    const close = (reason: SseCloseReason) => {
       if (closeCalled) return;
       closeCalled = true;
-      closed = true;
-      activeController?.abort();
-      if (timer) (dependencies.clearTimeout ?? clearTimeout)(timer);
-      clearIdleTimer();
+      state = 'closed';
+      activeAttempt?.controller.abort();
+      if (timer) {
+        (dependencies.clearTimeout ?? clearTimeout)(timer);
+        timer = undefined;
+      }
+      clearIdleTimer(activeAttempt);
       try {
         void options.onClose?.(reason);
       } catch {}
@@ -136,7 +155,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     };
 
     const schedule = (reason: SseRetryReason, error?: unknown) => {
-      if (closed) return;
+      if (state === 'closed') return;
       if (error !== undefined) lastError = error;
       if (!reconnect) {
         if (error !== undefined) reportError(error);
@@ -149,38 +168,43 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       const delay = resolveReconnectDelay(reason, retries, serverRetryMs);
       retries++;
       notifyRetry({ attempt: retries, delayMs: delay, reason });
+      state = 'retrying';
       timer = (dependencies.setTimeout ?? setTimeout)(() => void connect(), delay);
     };
 
     const isUnauthorized = (status: number) =>
       dependencies.isUnauthorized?.(status) ?? status === 401;
 
-    const connect = async (): Promise<void> => {
-      if (closed) return;
-      activeController = new AbortController();
-      let preparing = true;
-      idleTriggered = false;
+    const connect = async (recoveryToken?: string): Promise<void> => {
+      if (state === 'closed') return;
+      state = 'connecting';
+      const attempt: ConnectionAttempt = {
+        controller: new AbortController(),
+        preparing: true,
+        idleTriggered: false,
+        explicitAuthorization: false,
+        skipRefresh: false,
+      };
+      activeAttempt = attempt;
       // retry: 提示只约束"当前连接"结束后的重连时机，新连接重新采集
       serverRetryMs = undefined;
-      const pendingRecoveryToken = recoveryToken;
-      recoveryToken = undefined;
 
       try {
         const prepared = dependencies.prepareHeaders
-          ? await dependencies.prepareHeaders(options, url, lastEventId, pendingRecoveryToken)
+          ? await dependencies.prepareHeaders(options, url, lastEventId, recoveryToken)
           : {
               headers: new Headers(dependencies.defaultHeaders?.(method)),
               explicitAuthorization: false,
               skipRefresh: false,
             };
-        preparing = false;
+        attempt.preparing = false;
         if (prepared.terminalError !== undefined) {
           reportError(prepared.terminalError);
           return close('error');
         }
         const headers = prepared.headers;
-        explicitAuthorization = prepared.explicitAuthorization;
-        skipRefresh = prepared.skipRefresh;
+        attempt.explicitAuthorization = prepared.explicitAuthorization;
+        attempt.skipRefresh = prepared.skipRefresh;
 
         if (!dependencies.prepareHeaders) {
           new Headers(options.headers).forEach((value, name) => headers.set(name, value));
@@ -196,7 +220,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           method,
           body: options.body,
           headers,
-          signal: activeController.signal,
+          signal: attempt.controller.signal,
           credentials: options.credentials ?? dependencies.defaultCredentials,
           cache: options.cache,
           redirect: options.redirect,
@@ -211,18 +235,17 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
 
         if (isUnauthorized(response.status) && authSession) {
           const decision = await authSession.onUnauthorized({
-            explicitAuthorization,
-            skipRefresh,
+            explicitAuthorization: attempt.explicitAuthorization,
+            skipRefresh: attempt.skipRefresh,
             usedToken,
           });
           discardBody(response);
           if (decision.type === 'retry') {
-            recoveryToken = decision.token;
-            return void connect();
+            return void connect(decision.token);
           }
           if (decision.type === 'transient') return schedule('transient');
           // 会话层已通过 onError 上报终态错误时不重复上报（避免同一失败双触发）
-          if (!closed && !decision.reported) {
+          if (!isClosed() && !decision.reported) {
             reportError(
               new Error(`SSE request failed with status ${response.status}`),
               response.status
@@ -255,19 +278,20 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           return close('error');
         }
 
-        // 成功建流后复位会话层鉴权恢复状态，允许长连接后续 401 再次恢复
+        // 建流成功进入 open：复位会话层鉴权恢复状态，允许长连接后续 401 再次恢复
+        state = 'open';
         authSession?.onConnected();
 
         // 读取流之前等待 onOpen 完成：同步 throw 与异步 rejection 统一视为建连失败
         try {
           await options.onOpen?.(response);
         } catch (error) {
-          if (!closed) reportError(error);
+          if (!isClosed()) reportError(error);
           discardBody(response);
           return close('error');
         }
 
-        if (closed) {
+        if (isClosed()) {
           discardBody(response);
           return;
         }
@@ -290,7 +314,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
               // 处理器错误（同步 throw / 异步 rejection）上报 onError，但不中断流
               if (result && typeof result.then === 'function') {
                 void result.catch((handlerError: unknown) => {
-                  if (!closed) reportError(handlerError);
+                  if (state !== 'closed') reportError(handlerError);
                 });
               }
             } catch (handlerError) {
@@ -305,19 +329,19 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           },
         });
 
-        armIdleTimer();
+        armIdleTimer(attempt);
         try {
-          while (!closed && !fatal) {
+          while (state === 'open' && !fatal) {
             const { done, value } = await reader.read();
             if (done) break;
             parser.feed(decoder.decode(value, { stream: true }));
-            armIdleTimer();
+            armIdleTimer(attempt);
           }
           // flush 尾部多字节字符，避免跨 chunk 截断丢失
           const tail = decoder.decode();
           if (tail) parser.feed(tail);
         } finally {
-          clearIdleTimer();
+          clearIdleTimer(attempt);
           try {
             await reader.cancel();
           } catch {}
@@ -328,20 +352,19 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           return close('error');
         }
 
-        if (!closed) schedule('eof');
+        if (!isClosed()) schedule('eof');
       } catch (error) {
-        const isAbort =
-          (error instanceof DOMException || error instanceof Error) && error.name === 'AbortError';
-        if (closed) return;
-        if (idleTriggered) {
-          idleTriggered = false;
+        if (isClosed()) return;
+        if (attempt.idleTriggered) {
+          attempt.idleTriggered = false;
           return schedule('idle', new Error('SSE idle timeout exceeded'));
         }
-        if (isAbort) return;
-        if (preparing) {
+        if (attempt.preparing) {
           reportError(error);
           return close('error');
         }
+        // 网络/流错误（含非本订阅来源的 AbortError）统一按可恢复错误重连，
+        // 不再静默吞掉导致订阅无通知挂死
         schedule('error', error);
       }
     };
