@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `http.sse()` 把 axios 默认 headers 里的 `Content-Type: undefined` 强转成字符串 `"undefined"` 发出，并阻止 `json` 选项默认补 `application/json`（消费者端到端验证发现）
+
+
 ## [0.2.0] - 2026-08-16
 
 ### Added

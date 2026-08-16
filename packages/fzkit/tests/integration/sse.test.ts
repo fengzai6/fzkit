@@ -861,6 +861,29 @@ describe('SSE subscription', () => {
     expect((secondInit.headers as Headers).get('content-type')).toBeNull();
   });
 
+  it('http.sse: axios defaults 的 undefined Content-Type 不被强转发送，json 默认 content-type 生效', async () => {
+    const fetch = createFetchSequence([createSseResponse([]), createSseResponse([])]);
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.test' },
+      getAccessToken: async () => 'token',
+    });
+
+    http.sse('/events', { fetch, reconnect: false });
+    http.sse('/events', { method: 'POST', json: { a: 1 }, fetch, reconnect: false });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+    for (const call of fetch.mock.calls) {
+      const headers = (call?.[1] as RequestInit).headers as Headers;
+      for (const [, value] of headers) {
+        expect(value).not.toBe('undefined');
+      }
+    }
+    const getHeaders = (fetch.mock.calls[0]?.[1] as RequestInit).headers as Headers;
+    const postHeaders = (fetch.mock.calls[1]?.[1] as RequestInit).headers as Headers;
+    expect(getHeaders.get('content-type')).toBeNull();
+    expect(postHeaders.get('content-type')).toBe('application/json');
+  });
+
   it('POST body 在重连时被完整重放', async () => {
     const fetch = createFetchSequence([createSseResponse([]), createSseResponse([])]);
     const scheduled: Array<() => void> = [];

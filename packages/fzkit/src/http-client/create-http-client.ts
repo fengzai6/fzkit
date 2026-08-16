@@ -121,12 +121,18 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   });
 
   const getDefaultSseHeaders = (method: 'GET' | 'POST'): HeadersInit => {
-    const headers = new Headers(instance.defaults.headers.common as unknown as HeadersInit);
-    new Headers(
-      (method === 'GET'
-        ? instance.defaults.headers.get
-        : instance.defaults.headers.post) as unknown as HeadersInit
-    ).forEach((value, name) => headers.set(name, value));
+    const headers = new Headers();
+    // axios 用 undefined/null 表示"未设置"（defaults.headers.common 默认就带
+    // Content-Type: undefined）。Headers 构造会把 undefined 强转成字符串
+    // "undefined"，导致发出垃圾头并阻止 json 默认 content-type 生效，
+    // 因此必须在进入 Headers 之前过滤掉空值。
+    const copyDefined = (source: unknown) => {
+      for (const [name, value] of Object.entries((source ?? {}) as Record<string, unknown>)) {
+        if (value !== undefined && value !== null) headers.set(name, String(value));
+      }
+    };
+    copyDefined(instance.defaults.headers.common);
+    copyDefined(method === 'GET' ? instance.defaults.headers.get : instance.defaults.headers.post);
     return headers;
   };
 
