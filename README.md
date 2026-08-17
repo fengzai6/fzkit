@@ -20,3 +20,7 @@ yarn workspace fzkit check:package
 ## Roadmap
 
 见 [`TODO.md`](./TODO.md)。
+
+## 友链
+
+- [LINUX DO — 新的理想型社区](https://linux.do/)
