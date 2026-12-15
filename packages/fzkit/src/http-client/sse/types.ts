@@ -85,6 +85,7 @@ export interface SseOptions {
   keepalive?: SseRequestInit['keepalive'];
   signal?: AbortSignal | null;
   fetch?: SseFetch;
+  /** 默认重连；绑定 credential 的 POST 默认不重连，以免再次提交任务。 */
   reconnect?: boolean;
   maxRetries?: number;
   /** 初始 Last-Event-ID 播种，用于断点续传 */

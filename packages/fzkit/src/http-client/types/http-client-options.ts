@@ -1,4 +1,5 @@
 import type { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
+import type { Credential } from '../../session';
 import type { TokenRefreshManager } from '../token-refresh-manager';
 import type { BusinessResponseResult, ErrorContext, ErrorMessages } from './common';
 import type { AccessTokenResult } from './token';
@@ -126,7 +127,7 @@ type HttpClientRefreshControl =
  * @typeParam T - getAccessToken / refreshAccessToken 的统一返回类型，
  *   默认为 `AccessTokenResult`。当 T 为 `AccessTokenDetail` 时启用主动刷新。
  */
-export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> = {
+type LegacyHttpClientOptions<T extends AccessTokenResult> = {
   /**
    * 透传给 axios.create 的初始化配置。
    */
@@ -299,6 +300,22 @@ export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> =
     context: ErrorContext
   ) => AxiosError | Error | void | Promise<AxiosError | Error | void>;
 } & HttpClientRefreshControl;
+
+/** 共享凭据模式只对无请求体的 GET、HEAD、OPTIONS 自动恢复一次。 */
+export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> =
+  | LegacyHttpClientOptions<T>
+  | (Omit<
+      LegacyHttpClientOptions<T>,
+      'axiosConfig' | 'getAccessToken' | 'refreshAccessToken' | keyof HttpClientRefreshControl
+    > & {
+      credential: Credential;
+      axiosConfig?: AxiosRequestConfig;
+      getAccessToken?: never;
+      refreshAccessToken?: never;
+      refreshManager?: never;
+      refreshScopeKey?: never;
+      refreshCooldownMs?: never;
+    });
 
 /**
  * 补齐默认值后的完整配置类型，仅供内部使用。

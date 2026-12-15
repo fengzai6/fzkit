@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>fzkit · 会话实验</title>
+  <style>
+    body {
+      margin: 8vh auto;
+      max-width: 42rem;
+      padding: 0 1rem;
+      font: 1rem/1.65 system-ui;
+      color: #152d40;
+    }
+    strong {
+      color: #08695e;
+      letter-spacing: 0.1em;
+    }
+    button {
+      min-height: 44px;
+      padding: 0.65rem 1rem;
+      border: 1px solid #08695e;
+      border-radius: 0.5rem;
+      background: white;
+      color: #08695e;
+      font: inherit;
+      margin: 0.25rem 0;
+      cursor: pointer;
+    }
+    button:hover,
+    #run {
+      background: #08695e;
+      color: white;
+    }
+    ol {
+      border-top: 1px solid #c2d7d5;
+      padding-top: 1rem;
+    }
+    li::marker {
+      color: #08695e;
+    }
+  </style>
+  <main>
+    <strong>fzkit / session</strong>
+    <h1>三协议会话实验</h1>
+    <p>
+      订单 HTTP 和通知 WebSocket 共享凭据 A，报表 SSE 使用凭据
+      B。选择一个场景，观察刷新次数和订阅状态。
+    </p>
+    <button id="run">并发刷新</button>
+    <button id="fail">模拟报表失效</button>
+    <button id="cancel" hidden>取消报表订阅</button>
+    <button id="logout" hidden>退出登录</button>
+    <a href="/" hidden>重新运行</a>
+    <ol aria-live="polite"></ol>
+  </main>
+  <script type="module" src="/client.js"></script>
+</html>

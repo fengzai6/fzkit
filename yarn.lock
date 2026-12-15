@@ -1262,6 +1262,9 @@ __metadata:
     vitest: "npm:^3.2.7"
   peerDependencies:
     axios: ^1.7.0
+  peerDependenciesMeta:
+    axios:
+      optional: true
   languageName: unknown
   linkType: soft
 

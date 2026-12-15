@@ -1,7 +1,7 @@
 {
   "name": "fzkit",
-  "version": "0.2.1",
-  "description": "Axios HTTP client factory with token injection, refresh, retry and in-flight dedupe",
+  "version": "0.3.0",
+  "description": "Coordinate token refresh across HTTP, SSE and WebSocket clients with a standalone TypeScript session manager",
   "type": "module",
   "license": "MIT",
   "author": "fengzai6",
@@ -15,6 +15,9 @@
     "url": "https://github.com/fengzai6/fzkit/issues"
   },
   "keywords": [
+    "session",
+    "sse",
+    "websocket",
     "axios",
     "http-client",
     "token-refresh",
@@ -24,6 +27,26 @@
   ],
   "sideEffects": false,
   "exports": {
+    "./session": {
+      "import": {
+        "types": "./dist/session/index.d.mts",
+        "default": "./dist/session/index.mjs"
+      },
+      "require": {
+        "types": "./dist/session/index.d.cts",
+        "default": "./dist/session/index.cjs"
+      }
+    },
+    "./axios": {
+      "import": {
+        "types": "./dist/axios/index.d.mts",
+        "default": "./dist/axios/index.mjs"
+      },
+      "require": {
+        "types": "./dist/axios/index.d.cts",
+        "default": "./dist/axios/index.cjs"
+      }
+    },
     ".": {
       "import": {
         "types": "./dist/index.d.mts",
@@ -77,6 +100,11 @@
   },
   "peerDependencies": {
     "axios": "^1.7.0"
+  },
+  "peerDependenciesMeta": {
+    "axios": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "axios": "^1.18.1",

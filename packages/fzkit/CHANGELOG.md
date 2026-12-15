@@ -4,8 +4,16 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- 新增独立的 `fzkit/session`，按凭据实例合并刷新，支持多服务、Cookie 会话、退出隔离及 WebSocket 自定义鉴权。
+- 新增 `fzkit/axios` 的 `attachAxiosSession`，现有 HTTP Client 和 SSE 支持接入共享凭据。
+
 ### Changed
 
+- Axios 改为可选 peer dependency。使用根入口、`fzkit/http-client` 或 `fzkit/axios` 的项目请显式安装 Axios。
 - HTTP Client 在冷却期内收到 401 时，旧请求优先复用存储中的新 token。若被拒绝的 token 仍是存储中最近一次刷新得到的 token，允许额外刷新一次。成功后重新计时，冷却期内不再绕过限制。
 - 并发请求共享进行中的刷新。加入其他客户端刷新的请求仅在共享存储中的 token 已更新时重试。
 

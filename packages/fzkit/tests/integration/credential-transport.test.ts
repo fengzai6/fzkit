@@ -1,0 +1,206 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createHttpClient } from '../../src/http-client';
+import { createSseClient, type SseOptions } from '../../src/sse';
+import type { Credential } from '../../src/session';
+import { createCredential } from '../../src/session';
+import { queueAxiosError, queueCustomHandler, queueResponse } from '../test-utils/http-test-server';
+
+function credentialFixture(cookie = false) {
+  const original = { token: cookie ? null : 'initial', version: 0 };
+  const updated = { token: cookie ? null : 'updated', version: 1 };
+  const credential = {
+    getCredential: vi.fn(async () => original),
+    recover: vi.fn<Credential['recover']>(async () => updated),
+    refresh: async () => updated,
+    clear: async () => {},
+  } satisfies Credential;
+  return { original, credential };
+}
+
+function consume(sse: ReturnType<typeof createSseClient>, options: SseOptions) {
+  return new Promise<string>((resolve) => {
+    sse('/stream', { reconnect: false, ...options, onClose: resolve });
+  });
+}
+
+describe('credential transport', () => {
+  it('handles a 401 accepted by validateStatus once', async () => {
+    const { credential } = credentialFixture();
+    const http = createHttpClient({ credential });
+    queueResponse({ status: 401, data: null });
+    queueResponse({ status: 200, data: true });
+    const response = await http.get('/orders', { validateStatus: () => true });
+    expect(response.status).toBe(200);
+    expect(credential.recover).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replay a POST on EOF by default', async () => {
+    const { credential } = credentialFixture();
+    const fetch = vi.fn(
+      async () => new Response('', { headers: { 'content-type': 'text/event-stream' } })
+    );
+    const reason = await consume(createSseClient({ credential }), {
+      method: 'POST',
+      reconnect: undefined,
+      maxRetries: 1,
+      retryDelay: () => 0,
+      fetch,
+    });
+    expect(reason).toBe('reconnect-disabled');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes without another request when a credential is cleared during a delayed 401', async () => {
+    const refresh = vi.fn(() => 'new');
+    const credential = createCredential({ getToken: () => 'old', refresh });
+    const http = createHttpClient({ credential });
+    queueCustomHandler(async () => {
+      await credential.clear();
+      throw { status: 401 };
+    });
+    await expect(http.get('/orders')).rejects.toThrow(/cleared/i);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('shares one recovery across HTTP and SSE and respects custom headers', async () => {
+    const refresh = vi.fn(() => 'fresh');
+    const credential = createCredential({ getToken: () => 'stale', refresh });
+    const http = createHttpClient({
+      credential,
+      accessTokenHeaderName: 'X-Token',
+      accessTokenPrefix: '',
+    });
+    const httpTokens: unknown[] = [];
+    const sseTokens: (string | null)[] = [];
+    queueCustomHandler(async (config) => {
+      httpTokens.push(config.headers.get('X-Token'));
+      throw { status: 401 };
+    });
+    queueCustomHandler(async (config) => {
+      httpTokens.push(config.headers.get('X-Token'));
+      return { status: 200 };
+    });
+    await Promise.all([
+      http.get('/orders'),
+      consume(http.sse, {
+        fetch: async (_, init) => {
+          sseTokens.push(new Headers(init?.headers).get('X-Token'));
+          if (sseTokens.length === 1) return new Response(null, { status: 401 });
+          return new Response('data: ok\n\n', { headers: { 'content-type': 'text/event-stream' } });
+        },
+      }),
+    ]);
+    expect(httpTokens).toEqual(['stale', 'fresh']);
+    expect(sseTokens).toEqual(httpTokens);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps auth on a network retry after recovery', async () => {
+    const credential = createCredential({ getToken: () => 'stale', refresh: () => 'fresh' });
+    const http = createHttpClient({
+      credential,
+      retryPolicy: { maxRetries: 1, retryDelay: () => 0 },
+    });
+    queueAxiosError({ status: 401 });
+    queueAxiosError({ status: 503 });
+    queueResponse({ status: 200, data: null });
+    const response = await http.get('/orders');
+    expect(response.config.headers.get('Authorization')).toBe('Bearer fresh');
+  });
+
+  it('does not coalesce requests across cookie credential versions', async () => {
+    const credential = createCredential({ cookie: true, refresh: () => null });
+    const http = createHttpClient({ credential, dedupePolicy: { enabled: true } });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let signal!: () => void;
+    const started = new Promise<void>((resolve) => {
+      signal = resolve;
+    });
+    queueCustomHandler(async () => {
+      signal();
+      await gate;
+      return { data: 'old' };
+    });
+    queueResponse({ status: 200, data: 'new' });
+    const first = http.get('/orders');
+    await started;
+    await credential.refresh();
+    const second = http.get('/orders');
+    setTimeout(release, 0);
+    expect((await second).data).toBe('new');
+    expect((await first).data).toBe('old');
+  });
+
+  it('passes the exact rejected snapshot and uses the returned token for a single HTTP replay', async () => {
+    const { credential, original } = credentialFixture();
+    const http = createHttpClient({ credential });
+    const seen: unknown[] = [];
+    for (let i = 0; i < 2; i++) {
+      queueCustomHandler(async (config) => {
+        seen.push(config.headers.get('Authorization'));
+        throw { status: 401 };
+      });
+    }
+    await expect(http.get('/orders')).rejects.toMatchObject({ response: { status: 401 } });
+    expect(seen).toEqual(['Bearer initial', 'Bearer updated']);
+    expect(credential.recover).toHaveBeenCalledExactlyOnceWith(original);
+    expect(credential.recover.mock.calls[0]?.[0]).toBe(original);
+  });
+
+  it('recovers a cookie HTTP request without injecting an Authorization header', async () => {
+    const { credential } = credentialFixture(true);
+    const http = createHttpClient({ credential });
+    queueAxiosError({ status: 401 });
+    queueResponse({ status: 200, data: true });
+    const response = await http.get('/orders');
+    expect(response.config.headers.has('Authorization')).toBe(false);
+    expect(credential.recover).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates explicit auth and skips unsafe HTTP replays', async () => {
+    const { credential } = credentialFixture();
+    const http = createHttpClient({ credential });
+    queueAxiosError({ status: 401 });
+    queueAxiosError({ status: 401 });
+    queueAxiosError({ status: 401 });
+    await expect(http.get('/', { headers: { Authorization: '' } })).rejects.toThrow();
+    await expect(http.get('/', { auth: { username: 'test', password: '' } })).rejects.toThrow();
+    expect(credential.getCredential).not.toHaveBeenCalled();
+    await expect(http.post('/orders')).rejects.toThrow();
+    expect(credential.getCredential).toHaveBeenCalledTimes(1);
+    expect(credential.recover).not.toHaveBeenCalled();
+  });
+
+  it.each(['standalone', 'integrated'])('limits %s SSE to one handshake replay', async (kind) => {
+    const { credential, original } = credentialFixture();
+    const sse =
+      kind === 'standalone'
+        ? createSseClient({ credential })
+        : createHttpClient({ credential }).sse;
+    const seen: (string | null)[] = [];
+    await consume(sse, {
+      fetch: async (_, init) => {
+        seen.push(new Headers(init?.headers).get('Authorization'));
+        return new Response(null, { status: 401 });
+      },
+    });
+    expect(seen).toEqual(['Bearer initial', 'Bearer updated']);
+    expect(credential.recover).toHaveBeenCalledTimes(1);
+    expect(credential.recover.mock.calls[0]?.[0]).toBe(original);
+  });
+
+  it('does not recover explicit SSE auth or replay POST', async () => {
+    const { credential } = credentialFixture();
+    const sse = createHttpClient({ credential }).sse;
+    const fetch = vi.fn(async () => new Response(null, { status: 401 }));
+    await consume(sse, { fetch, headers: { authorization: 'custom' } });
+    expect(credential.getCredential).not.toHaveBeenCalled();
+    await consume(sse, { fetch, method: 'POST', json: {} });
+    expect(credential.getCredential).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(credential.recover).not.toHaveBeenCalled();
+  });
+});

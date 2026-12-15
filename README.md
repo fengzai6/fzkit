@@ -1,12 +1,14 @@
 # fzkit
 
-开源前端基础能力 monorepo。用于沉淀可复用的 TypeScript 工具库，并通过 npm 发布。
+让 HTTP、WebSocket 和 SSE 共用登录态，保留已有网络客户端。独立会话核心不依赖 Axios。
+
+阅读 [会话接入与迁移指南](./packages/fzkit/README.md) 或运行 [三协议浏览器示例](./examples/session-browser/)。
 
 ## Packages
 
-| Package                     | Description                                        | Status                                               |
-| --------------------------- | -------------------------------------------------- | ---------------------------------------------------- |
-| [`fzkit`](./packages/fzkit) | HTTP 客户端（鉴权刷新、重试、去重）与 SSE 流式请求 | [0.2.1](https://www.npmjs.com/package/fzkit/v/0.2.1) |
+| Package                     | Description                       | Status                                               |
+| --------------------------- | --------------------------------- | ---------------------------------------------------- |
+| [`fzkit`](./packages/fzkit) | 会话核心、Axios 适配、HTTP 和 SSE | [0.3.0](https://www.npmjs.com/package/fzkit/v/0.3.0) |
 
 ## Development
 
