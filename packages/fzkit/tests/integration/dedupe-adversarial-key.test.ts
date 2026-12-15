@@ -18,7 +18,7 @@ describe('createHttpClient / dedupe adversarial key', () => {
     options?: Partial<
       Omit<
         Parameters<typeof createHttpClient>[0],
-        'refreshCooldownMs' | 'refreshManager' | 'refreshScopeKey'
+        'credential' | 'refreshCooldownMs' | 'refreshManager' | 'refreshScopeKey'
       >
     >
   ) =>

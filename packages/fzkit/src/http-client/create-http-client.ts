@@ -1,4 +1,5 @@
 import type { InternalAxiosRequestConfig } from 'axios';
+import type { CredentialSnapshot } from '../session';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { DEFAULT_MESSAGES, DEFAULT_REQUEST_TIMEOUT_MS, SESSION_RECOVERY_RESULT } from './constants';
 import { createDedupeAdapter } from './create-dedupe-adapter';
@@ -10,6 +11,7 @@ import { DedupeManager } from './dedupe-manager';
 import { resolveHttpClientOptions } from './resolve-http-client-options';
 import { TokenRefreshManager } from './token-refresh-manager';
 import type { ErrorContext, InternalAxiosRequestState } from './types/common';
+import { LEGACY_TOKEN_OPTIONS } from './types/http-client-options';
 import type { HttpClientInstance, HttpClientOptions } from './types/http-client-options';
 import type { AccessTokenResult } from './types/token';
 import { cloneDeep } from './utils/common';
@@ -33,6 +35,13 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   options: HttpClientOptions<T>
 ): HttpClientInstance => {
   const resolvedOptions = resolveHttpClientOptions(options);
+  const { credential } = options;
+  if (credential && LEGACY_TOKEN_OPTIONS.some((key) => options[key] !== undefined)) {
+    throw new Error('credential cannot be combined with legacy token management');
+  }
+  const getAccessToken = options.getAccessToken ?? (() => null);
+  // Axios 合并配置时会复制普通对象，恢复必须拿到发出请求时的原始快照。
+  const snapshots = new WeakMap<InternalAxiosRequestConfig, CredentialSnapshot>();
 
   // 外部 manager 必须显式绑定唯一鉴权域，运行时也校验 JS / 类型断言绕过。
   if (options.refreshManager) {
@@ -112,7 +121,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   };
 
   const sessionRecovery = createSessionRecovery({
-    getAccessToken: resolvedOptions.getAccessToken,
+    getAccessToken,
     refreshAccessToken: resolvedOptions.refreshAccessToken,
     refreshManager,
     refreshOwner,
@@ -140,6 +149,9 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   };
 
   instance.sse = createSseClient({
+    credential,
+    accessTokenHeaderName: resolvedOptions.accessTokenHeaderName,
+    accessTokenPrefix: resolvedOptions.accessTokenPrefix,
     baseURL: () => instance.defaults.baseURL,
     defaultCredentials: instance.defaults.withCredentials === true ? 'include' : undefined,
     defaultHeaders: (method) => getDefaultSseHeaders(method),
@@ -173,11 +185,11 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
           name: accessTokenHeaderName,
           value: formatAccessToken(resolvedOptions.accessTokenPrefix, recoveryToken),
         };
-      } else if (!explicitIntent.isExplicit) {
+      } else if (!credential && !explicitIntent.isExplicit) {
         // 与 HTTP 路径共享 token 获取 + 主动刷新装配；SSE 建连需阻塞式刷新保证新 token
         const resolved = await resolveSessionAuthorization(
           {
-            getAccessToken: resolvedOptions.getAccessToken,
+            getAccessToken,
             refreshEnabled: sessionRecovery.isRefreshEnabled(),
             refreshBufferMs: resolvedOptions.refreshBufferMs,
             skipRefreshUrls: resolvedOptions.skipRefreshUrls,
@@ -328,6 +340,11 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     return rejectWithError(unauthorizedError, 'request');
   };
 
+  const canReplayCredential = (config: InternalAxiosRequestConfig & InternalAxiosRequestState) =>
+    !config.__authRetried &&
+    ['get', 'head', 'options'].includes(config.method?.toLowerCase() ?? 'get') &&
+    config.data == null;
+
   const retryAfterRefresh = async (
     config: InternalAxiosRequestConfig & InternalAxiosRequestState,
     originalError?: unknown
@@ -335,6 +352,25 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     // 显式鉴权意图（空串匿名 / 非空第三方 token）：不 refresh、不改写主会话
     if (config.__explicitAuthorization) {
       return rejectUnauthorizedAfterLatestToken(config, originalError);
+    }
+
+    if (credential) {
+      const snapshot = snapshots.get(config);
+      if (!snapshot || !canReplayCredential(config)) {
+        return rejectUnauthorizedAfterLatestToken(config, originalError);
+      }
+      let updated: CredentialSnapshot;
+      try {
+        updated = await credential.recover(snapshot);
+      } catch (error) {
+        return rejectWithError(error, 'refresh');
+      }
+      config.__authRetried = true;
+      config.__headersPrepared = false;
+      config.__credentialReplay = updated;
+      config.headers = AxiosHeaders.from(config.headers);
+      config.headers.delete(resolvedOptions.accessTokenHeaderName);
+      return replayRequest(config);
     }
 
     const recovery = await sessionRecovery.recoverUnauthorized({
@@ -440,11 +476,21 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
     // 空字符串也视为显式控制，不覆盖
     const needToken = !explicitIntent.isExplicit && headers.get(accessTokenHeaderName) == null;
 
-    if (needToken) {
+    if (credential && config.auth) {
+      config.__explicitAuthorization = true;
+    } else if (credential && needToken) {
+      const snapshot = config.__credentialReplay ?? (await credential.getCredential());
+      delete config.__credentialReplay;
+      snapshots.set(config, snapshot);
+      if (snapshot.token) {
+        headers.set(accessTokenHeaderName, formatAccessToken(accessTokenPrefix, snapshot.token));
+        config.__tokenInjected = true;
+      }
+    } else if (needToken) {
       // 与 SSE 路径共享 token 获取 + 主动刷新装配；HTTP 请求用 fire-and-forget 不阻塞
       const { token } = await resolveSessionAuthorization(
         {
-          getAccessToken: resolvedOptions.getAccessToken,
+          getAccessToken,
           refreshEnabled: sessionRecovery.isRefreshEnabled(),
           refreshBufferMs: resolvedOptions.refreshBufferMs,
           skipRefreshUrls: resolvedOptions.skipRefreshUrls,
@@ -477,6 +523,11 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       headers.get(accessTokenHeaderName),
       accessTokenPrefix
     );
+    if (credential) {
+      // 纯 Cookie 续期前后没有可区分的 header，也不能与显式身份合并。
+      const version = snapshots.get(config)?.version;
+      config.__dedupeAuthFingerprint = `${version ?? 'explicit'}:${config.__dedupeAuthFingerprint}`;
+    }
 
     config.__headersPrepared = true;
     return config;
@@ -497,8 +548,10 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       // - refresh 回调内同步发起的请求不再重入 refresh
       // - 显式鉴权 / skipRefreshUrls 不走主会话业务刷新
       if (
-        resolvedOptions.shouldRefreshByResponse(response) &&
-        sessionRecovery.isRefreshEnabled() &&
+        (!credential || canReplayCredential(config)) &&
+        (resolvedOptions.shouldRefreshByResponse(response) ||
+          (credential && response.status === resolvedOptions.unauthorizedStatusCode)) &&
+        (credential || sessionRecovery.isRefreshEnabled()) &&
         !config.__insideRefreshAccessToken &&
         !shouldBypassSessionRecovery({
           skipRefresh: shouldSkipRefresh(resolvedOptions.skipRefreshUrls, config),
@@ -569,7 +622,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
         }
 
         // 主会话路径：无 refresh 时 401 直接登出
-        if (!sessionRecovery.isRefreshEnabled()) {
+        if (!credential && !sessionRecovery.isRefreshEnabled()) {
           await handleAuthFailure(normalizedError);
           return rejectWithError(normalizedError, 'request');
         }

@@ -1,10 +1,15 @@
 import type { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
+import type { Credential } from '../../session';
 import type { TokenRefreshManager } from '../token-refresh-manager';
 import type { BusinessResponseResult, ErrorContext, ErrorMessages } from './common';
 import type { AccessTokenResult } from './token';
 import type { AxiosInstance } from 'axios';
 import type { SseOptions, SseSubscription } from '../sse/types';
-import type { FzkitCallable, FzkitInterceptorManagers, FzkitRequestMethods } from './fzkit-request-config';
+import type {
+  FzkitCallable,
+  FzkitInterceptorManagers,
+  FzkitRequestMethods,
+} from './fzkit-request-config';
 
 export type { RequestDedupePolicy } from './fzkit-request-config';
 
@@ -82,8 +87,9 @@ type HttpClientRefreshControl =
   | {
       /**
        * 刷新 token 后的冷却期（毫秒）。
-       * 在冷却期内收到的 401 请求会跳过刷新，直接使用新 token 重试。
-       * 用于处理刷新完成后，旧请求陆续返回 401 的并发场景。
+       * 冷却期内，使用旧 token 发出的请求收到 401 时会跳过刷新，直接使用新 token 重试。
+       * 若请求已经使用最近一次刷新得到的 token 仍 401，可绕过当前冷却再刷新一次；
+       * 绕过刷新后的 token 在同一冷却窗口内仍 401 时，不会继续强制刷新。
        * 默认 15000（15 秒）。
        *
        * 与 `refreshManager` 互斥；传外部 manager 时请在 `new TokenRefreshManager(ms)` 中配置冷却。
@@ -121,7 +127,7 @@ type HttpClientRefreshControl =
  * @typeParam T - getAccessToken / refreshAccessToken 的统一返回类型，
  *   默认为 `AccessTokenResult`。当 T 为 `AccessTokenDetail` 时启用主动刷新。
  */
-export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> = {
+type LegacyHttpClientOptions<T extends AccessTokenResult> = {
   /**
    * 透传给 axios.create 的初始化配置。
    */
@@ -294,6 +300,32 @@ export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> =
     context: ErrorContext
   ) => AxiosError | Error | void | Promise<AxiosError | Error | void>;
 } & HttpClientRefreshControl;
+
+/** @internal */
+export const LEGACY_TOKEN_OPTIONS = [
+  'getAccessToken',
+  'refreshAccessToken',
+  'refreshManager',
+  'refreshScopeKey',
+  'refreshCooldownMs',
+  'onAuthFailure',
+  'refreshBufferMs',
+  'refreshFailureCodes',
+  'isRefreshFailure',
+  'errorMessages',
+] as const;
+
+type LegacyTokenOption = (typeof LEGACY_TOKEN_OPTIONS)[number];
+
+/** 共享凭据模式只对无请求体的 GET、HEAD、OPTIONS 自动恢复一次。 */
+export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> =
+  | (LegacyHttpClientOptions<T> & { credential?: never })
+  | (Omit<LegacyHttpClientOptions<T>, 'axiosConfig' | LegacyTokenOption> & {
+      [K in LegacyTokenOption]?: never;
+    } & {
+      credential: Credential;
+      axiosConfig?: AxiosRequestConfig;
+    });
 
 /**
  * 补齐默认值后的完整配置类型，仅供内部使用。

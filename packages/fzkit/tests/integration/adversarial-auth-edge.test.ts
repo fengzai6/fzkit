@@ -240,14 +240,18 @@ describe('adversarial / auth-edge', () => {
 
     await vi.advanceTimersByTimeAsync(2_000);
     queueAxiosError({ status: 401 });
+    queueResponse({
+      status: 200,
+      data: { accessToken: 'newer-access', refreshToken: 'newer-refresh' },
+    });
     queueCustomHandler(async (config) => ({
       status: 200,
       data: { auth: getHeader(config.headers, 'Authorization') },
       config,
     }));
     const second = await http2.get('/second');
-    expect(second.data).toEqual({ auth: 'Bearer new-access' });
-    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(second.data).toEqual({ auth: 'Bearer newer-access' });
+    expect(refreshAccessToken).toHaveBeenCalledTimes(2);
   });
 
   it('shouldRefreshByResponse 命中时优先 refresh，不先被 onBusinessResponse Error 打断', async () => {

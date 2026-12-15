@@ -190,7 +190,8 @@ export const createDedupeAdapter = ({
       (config as FzkitInterceptedRequestConfigWithState).dedupePolicy?.enabled ??
       clientDedupeEnabled;
 
-    if (method !== 'get' || !enabled) {
+    // Axios 在进入底层 adapter 后才根据 auth 写入 Basic 头，不能按缺失的头合并。
+    if (method !== 'get' || !enabled || config.auth) {
       return dispatch(config);
     }
 

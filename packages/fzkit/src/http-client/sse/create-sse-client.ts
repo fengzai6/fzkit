@@ -1,4 +1,7 @@
 import { createParser } from 'eventsource-parser';
+import type { Credential, CredentialSnapshot } from '../../session';
+import { DEFAULT_AUTH_HEADER } from '../constants';
+import { formatAccessToken } from '../utils/token';
 import type {
   SseCloseReason,
   SseCredentials,
@@ -33,6 +36,10 @@ export interface SseAuthSession {
 }
 
 export interface CreateSseClientDependencies {
+  /** 使用共享凭据，取代 createAuthSession；仅 GET 建连鉴权失败可恢复一次。 */
+  credential?: Credential;
+  accessTokenHeaderName?: string;
+  accessTokenPrefix?: string;
   fetch?: typeof fetch;
   baseURL?: string | (() => string | undefined);
   defaultCredentials?: SseCredentials;
@@ -96,8 +103,9 @@ interface ConnectionAttempt {
 export const createSseClient = (dependencies: CreateSseClientDependencies) => {
   return (url: string, options: SseOptions = {}): SseSubscription => {
     const fetchImplementation = options.fetch ?? dependencies.fetch ?? globalThis.fetch;
-    const reconnect = options.reconnect !== false;
+    const { credential } = dependencies;
     const method = options.method ?? 'GET';
+    const reconnect = options.reconnect ?? !(credential && method === 'POST');
     const sequentialMessages = options.sequentialMessages === true;
 
     assertReplayableBody(options.body, reconnect);
@@ -115,7 +123,8 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     let activeAttempt: ConnectionAttempt | undefined;
     let activeUrl: string | undefined;
 
-    const authSession = dependencies.createAuthSession?.();
+    const authSession = credential ? undefined : dependencies.createAuthSession?.();
+    let recovered = false;
 
     // 经函数读取状态：闭包（timer / abort 监听）会异步改写 state，
     // 函数调用同时避免 TS 在 connect 内错误收窄该变量
@@ -233,7 +242,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     const isUnauthorized = (status: number) =>
       dependencies.isUnauthorized?.(status) ?? status === 401;
 
-    const connect = async (recoveryToken?: string): Promise<void> => {
+    const connect = async (recoveryToken?: string, updated?: CredentialSnapshot): Promise<void> => {
       if (state === 'closed') return;
       state = 'connecting';
       const attempt: ConnectionAttempt = {
@@ -256,7 +265,6 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
               explicitAuthorization: false,
               skipRefresh: false,
             };
-        attempt.preparing = false;
         if (prepared.terminalError !== undefined) {
           reportError(prepared.terminalError);
           return close('error');
@@ -270,6 +278,18 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           headers.set('Accept', 'text/event-stream');
           if (lastEventId !== undefined) headers.set('Last-Event-ID', lastEventId);
         }
+
+        let snapshot: CredentialSnapshot | undefined;
+        const name = dependencies.accessTokenHeaderName ?? DEFAULT_AUTH_HEADER.name;
+        if (credential && !attempt.explicitAuthorization && !headers.has(name)) {
+          snapshot = updated ?? (await credential.getCredential());
+          if (snapshot.token) {
+            const prefix = dependencies.accessTokenPrefix ?? DEFAULT_AUTH_HEADER.prefix;
+            headers.set(name, formatAccessToken(prefix, snapshot.token));
+          }
+        }
+        if (isClosed()) return;
+        attempt.preparing = false;
 
         // json 快捷选项：body 未显式提供时序列化；content-type 由调用方优先
         const jsonBody = options.body == null && options.json !== undefined;
@@ -310,11 +330,34 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           keepalive: options.keepalive,
         });
         clearConnectTimer(attempt);
+        if (isClosed()) {
+          discardBody(response);
+          return;
+        }
+
+        const unauthorized = isUnauthorized(response.status);
+        if (credential && unauthorized) {
+          discardBody(response);
+          if (snapshot && !attempt.skipRefresh && !recovered && method === 'GET') {
+            recovered = true;
+            try {
+              return void connect(undefined, await credential.recover(snapshot));
+            } catch (error) {
+              if (!isClosed()) reportError(error);
+            }
+          } else {
+            reportError(
+              new Error(`SSE request failed with status ${response.status}`),
+              response.status
+            );
+          }
+          return close('error');
+        }
 
         // 每次连接重新提取当前请求实际携带的 token；未携带时清空，不跨连接残留
         usedToken = dependencies.getUsedToken?.(headers) ?? '';
 
-        if (isUnauthorized(response.status) && authSession) {
+        if (unauthorized && authSession) {
           const decision = await authSession.onUnauthorized({
             explicitAuthorization: attempt.explicitAuthorization,
             skipRefresh: attempt.skipRefresh,
@@ -362,6 +405,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
 
         // 建流成功进入 open：复位会话层鉴权恢复状态，允许长连接后续 401 再次恢复
         state = 'open';
+        recovered = false;
         authSession?.onConnected();
 
         // 读取流之前等待 onOpen 完成：同步 throw 与异步 rejection 统一视为建连失败

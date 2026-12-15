@@ -4,6 +4,31 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-15
+
+### Changed
+
+- `createHttpClient({ credential })` 在类型和运行时拒绝混用旧鉴权配置。迁移时请将 `onAuthFailure` 的失效处理移至凭据的 `onExpired`。
+
+### Fixed
+
+- 不可重放的业务响应保留原状态和业务处理流程；旧模式冷却期内已额外刷新后，不再重发刚被拒绝的同一 token。
+- 凭据清理不再传播已作废的写入错误，空字符串初始 token 统一为 `null`。SSE 刷新失败保留原始原因，不再附加建连的 401。
+- 兼容大写读请求方法和普通对象请求头，Axios 适配器的取消错误附带请求配置。
+
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- 新增独立的 `fzkit/session`，按凭据实例合并刷新，支持多服务、Cookie 会话、退出隔离及 WebSocket 自定义鉴权。
+- 新增 `fzkit/axios` 的 `attachAxiosSession`，现有 HTTP Client 和 SSE 支持接入共享凭据。
+
+### Changed
+
+- Axios 改为可选 peer dependency。使用根入口、`fzkit/http-client` 或 `fzkit/axios` 的项目请显式安装 Axios。
+- HTTP Client 在冷却期内收到 401 时，旧请求优先复用存储中的新 token。若被拒绝的 token 仍是存储中最近一次刷新得到的 token，允许额外刷新一次。成功后重新计时，冷却期内不再绕过限制。
+- 并发请求共享进行中的刷新。加入其他客户端刷新的请求仅在共享存储中的 token 已更新时重试。
+
 ## [0.2.1] - 2026-08-17
 
 ### Changed
@@ -14,7 +39,6 @@
 
 - `http.sse()` 把 axios 默认 headers 里的 `Content-Type: undefined` 强转成字符串 `"undefined"` 发出，并阻止 `json` 选项默认补 `application/json`（消费者端到端验证发现）
 - `fzkit/sse` 类型依赖 DOM lib：纯 Node（`@types/node`）消费者不再需要开启 `lib: ["dom"]`。fetch 透传字段（`body` / `headers` / `credentials` / `cache` / `redirect` / `mode` / `referrerPolicy`）改为从 `typeof fetch` 的 `RequestInit` 结构化提取类型，随消费者环境解析
-
 
 ## [0.2.0] - 2026-08-16
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ROOT_RUNTIME_EXPORTS = ['createHttpClient'];
 const HTTP_CLIENT_RUNTIME_EXPORTS = ['SseError', 'TokenRefreshManager', 'createHttpClient'];
 const SSE_RUNTIME_EXPORTS = ['SseError', 'createSseClient'];
+const SESSION_RUNTIME_EXPORTS = ['createCredential', 'createSession'];
 const REQUIRED_FILES = [
   'LICENSE',
   'README.md',
@@ -27,9 +28,51 @@ const REQUIRED_FILES = [
   'dist/sse/index.d.cts',
   'dist/sse/index.d.mts',
   'dist/sse/index.mjs',
+  ...['session', 'axios'].flatMap((name) =>
+    ['cjs', 'd.cts', 'd.mts', 'mjs'].map((ext) => `dist/${name}/index.${ext}`)
+  ),
 ];
 
 const require = createRequire(import.meta.url);
+
+// Exercise the published archive outside the monorepo. No peer or ambient DOM types.
+function checkStandaloneSession(dir, archive) {
+  const packageDir = join(dir, 'node_modules', 'fzkit');
+  mkdirSync(packageDir, { recursive: true });
+  execFileSync('tar', ['-xzf', archive, '--strip-components=1', '-C', packageDir]);
+  const consumer = [
+    "import { createCredential, createSession } from 'fzkit/session';",
+    "const shared = createCredential({ getToken: () => 'old', refresh: () => 'new' });",
+    'const session = createSession({ credentials: { shared } });',
+    'void session.credentials.shared.getCredential();',
+  ].join('\n');
+  for (const ext of ['cts', 'mts']) {
+    writeFileSync(join(dir, `consumer.${ext}`), consumer);
+  }
+  writeFileSync(
+    join(dir, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        module: 'NodeNext',
+        target: 'ES2022',
+        lib: ['ES2022'],
+        types: [],
+        strict: true,
+        noEmit: true,
+      },
+    })
+  );
+  execFileSync('yarn', ['tsc', '-p', dir], { cwd: PACKAGE_ROOT, stdio: 'inherit' });
+  for (const mode of ['module', 'commonjs']) {
+    const load = mode === 'module' ? "await import('fzkit/session')" : "require('fzkit/session')";
+    const script = `const { createCredential, createSession } = ${load};
+      if (typeof createCredential !== 'function' || typeof createSession !== 'function') throw Error('Missing session exports');`;
+    execFileSync(process.execPath, [`--input-type=${mode}`, '-e', script], {
+      cwd: dir,
+      stdio: 'inherit',
+    });
+  }
+}
 
 execFileSync('yarn', ['tsc', '-p', 'scripts/tsconfig.json'], {
   cwd: PACKAGE_ROOT,
@@ -53,13 +96,17 @@ assertExports(sseEsm, SSE_RUNTIME_EXPORTS, 'ESM sse');
 assertExports(rootCjs, ROOT_RUNTIME_EXPORTS, 'CJS 根入口');
 assertExports(httpClientCjs, HTTP_CLIENT_RUNTIME_EXPORTS, 'CJS http-client');
 assertExports(sseCjs, SSE_RUNTIME_EXPORTS, 'CJS sse');
+assertExports(await import('fzkit/session'), SESSION_RUNTIME_EXPORTS, 'ESM session');
+assertExports(require('fzkit/session'), SESSION_RUNTIME_EXPORTS, 'CJS session');
+assertExports(await import('fzkit/axios'), ['attachAxiosSession'], 'ESM axios');
+assertExports(require('fzkit/axios'), ['attachAxiosSession'], 'CJS axios');
 
 const cacheDir = mkdtempSync(join(tmpdir(), 'fzkit-npm-cache-'));
 
 try {
   const output = execFileSync(
     'npm',
-    ['pack', '--dry-run', '--json', '--ignore-scripts', '--cache', cacheDir],
+    ['pack', '--pack-destination', cacheDir, '--json', '--ignore-scripts', '--cache', cacheDir],
     { cwd: PACKAGE_ROOT, encoding: 'utf8' }
   );
   const [packed] = JSON.parse(output);
@@ -81,6 +128,7 @@ try {
   );
 
   assert.deepEqual(unexpectedFiles, [], 'npm 包包含白名单之外的文件');
+  checkStandaloneSession(cacheDir, join(cacheDir, packed.filename));
 } finally {
   rmSync(cacheDir, { recursive: true, force: true });
 }

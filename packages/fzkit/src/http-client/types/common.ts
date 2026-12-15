@@ -1,4 +1,5 @@
 import type { AxiosResponse } from 'axios';
+import type { CredentialSnapshot } from '../../session';
 
 /**
  * 请求内部状态（仅工厂内部使用，业务侧请勿写入）。
@@ -8,6 +9,8 @@ import type { AxiosResponse } from 'axios';
 export interface InternalAxiosRequestState {
   /** 鉴权恢复重试标记：已走过 refresh（或冷却跳过）后的重放 */
   __authRetried?: boolean;
+  /** 仅供下一次重放注入，不作为 recover 的输入（Axios 会复制配置）。 */
+  __credentialReplay?: CredentialSnapshot;
   /**
    * 已用 store 最新 token 做过一次直重试（未 refresh）。
    * 用于避免 headersProvider 覆盖恢复后的 Authorization；
