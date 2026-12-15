@@ -86,7 +86,7 @@ console.log(profile.data);
      以下情况**不会**走 `onAuthFailure`：
    - 请求级显式鉴权（`Authorization: ""` 或非空第三方 token）
    - 命中 `skipRefreshUrls`
-   - 已用最新主会话 token 仍 401
+   - 刷新重放后的主会话 token 仍 401
    - 网络错误 / 5xx
 
 ## Public API
@@ -168,7 +168,7 @@ const http = createHttpClient({
 | ------------------------- | ------------- | ------------------------------------------------------------------------------------- |
 | `refreshAccessToken`      | -             | 刷新逻辑，返回类型与 `getAccessToken` 一致                                            |
 | `shouldRefreshByResponse` | `() => false` | 业务响应触发刷新；仅主会话路径生效，显式鉴权 / `skipRefreshUrls` 会忽略               |
-| `refreshCooldownMs`       | `15000`       | 刷新成功后的冷却期；与 `refreshManager` **互斥**                                      |
+| `refreshCooldownMs`       | `15000`       | 刷新成功后的冷却期；旧 token 401 复用新 token，最新刷新 token 401 可受控再刷一次      |
 | `refreshManager`          | 内部实例      | 多客户端共享刷新状态；与 `refreshCooldownMs` 互斥，传入时必须同时传 `refreshScopeKey` |
 | `refreshScopeKey`         | -             | 外部共享 manager 的鉴权域标识；同一 manager 的所有 client 必须严格相等                |
 | `unauthorizedStatusCode`  | `401`         | 触发刷新流程的 HTTP 状态码                                                            |
@@ -308,9 +308,10 @@ const http = createHttpClient({
    - 命中 `unauthorizedStatusCode`：
      - 显式鉴权（空 / 非空）或 `skipRefreshUrls` → 只失败该请求，不 refresh、不 `onAuthFailure`
      - 主会话 + 启用刷新：
-       - store token 已更新且与实际发出 token 不同 → 直接用最新 token 重试一次
-       - 否则 refresh 后重放一次
-       - 已用最新 token 仍 401 → 只失败该请求，不 `onAuthFailure`
+       - 刷新后重放仍返回 401 → 只失败该请求，不再刷新，也不触发 `onAuthFailure`
+       - store 中已有不同的 token → 优先使用它重试一次
+       - 冷却期内，若请求使用的 token、store 当前值和最近一次刷新结果一致 → 允许额外刷新一次。成功后重新计算冷却时间，在此期间不再绕过冷却
+       - 冷却期外 → 正常刷新并重放一次
      - 主会话 + 未启用刷新 → `onAuthFailure`
    - 其他错误再走 `retryPolicy`
 5. refresh 失败：
@@ -338,7 +339,7 @@ const http = createHttpClient({
 
 - 请求级显式 `Authorization`（空串或非空）
 - 命中 `skipRefreshUrls`
-- 已启用刷新且业务请求在“最新 token”下仍 401
+- 已启用刷新且业务请求在 refresh 重放后的 token 下仍 401
 - 显式鉴权请求即使 `shouldRefreshByResponse` 返回 true
 
 如果你们后端用业务 code 表示 refresh token 失效，推荐：
@@ -377,7 +378,8 @@ refreshFailureCodes: [1001002],
 - join 后 store token 未变化时直接失败，不会用旧 token 重试或执行另一个 client 的 refresh
 - `TokenRefreshManager` 构造参数非法（`NaN` / `Infinity` / 负数）会归一为默认 `15000`
 - `refreshManager` 与 `refreshCooldownMs` 互斥；共享时冷却只能在 `new TokenRefreshManager(ms)` 配置
-- 某个服务在最新 token 下仍持续 401 时，只会失败该服务请求，不会拖垮其他服务，也不会无限 refresh
+- 冷却期内，旧 token 请求陆续 401 会复用最新 token；若最新刷新 token 仍 401，可绕过当前冷却再 refresh 一次
+- refresh 重放后的 token 仍持续 401 时，只会失败该服务请求，不会拖垮其他服务，也不会无限 refresh
 
 `refreshAccessToken` 回调内若再用 client 发请求：
 

@@ -26,7 +26,26 @@ describe('Token 刷新冷却期机制', () => {
       refreshCooldownMs: 15000,
     });
 
-    // 第一个请求 401，触发刷新
+    let releaseOldRequest: () => void;
+    const oldRequestGate = new Promise<void>((resolve) => {
+      releaseOldRequest = resolve;
+    });
+    let markOldRequestStarted: () => void;
+    const oldRequestStarted = new Promise<void>((resolve) => {
+      markOldRequestStarted = resolve;
+    });
+
+    queueCustomHandler(async (config) => {
+      expect(getHeader(config.headers, 'Authorization')).toBe('Bearer old-access');
+      markOldRequestStarted();
+      await oldRequestGate;
+      throw { status: 401, data: { message: 'old request unauthorized' } };
+    });
+
+    const oldRequest = http.get('/me');
+    await oldRequestStarted;
+
+    // 另一个请求 401，触发刷新
     queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
     queueResponse({
       status: 200,
@@ -38,29 +57,25 @@ describe('Token 刷新冷却期机制', () => {
       config,
     }));
 
-    const firstRequest = http.get('/profile');
-
-    // 等待第一个请求完成刷新
-    await vi.runAllTimersAsync();
-    await firstRequest;
+    await http.get('/profile');
 
     // 刷新完成后 5 秒，旧请求返回 401
     await vi.advanceTimersByTimeAsync(5000);
 
-    queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
     queueCustomHandler(async (config) => {
       // 应该使用新 token 重试，不会再次刷新
       expect(getHeader(config.headers, 'Authorization')).toBe('Bearer new-access');
       return { status: 200, data: { result: 'second-retry' }, config };
     });
+    releaseOldRequest!();
 
-    const secondRequest = await http.get('/me');
+    const secondRequest = await oldRequest;
 
     expect(secondRequest.data).toEqual({ result: 'second-retry' });
     expect(refreshAccessToken).toHaveBeenCalledTimes(1); // 只刷新了一次
   });
 
-  it('场景 4：慢请求卡了 10 秒后返回 401 → 跳过刷新（在 15 秒冷却期内）', async () => {
+  it('场景 4：冷却期内绕过刷新后，同一窗口内不会再次绕过冷却刷新', async () => {
     const tokenStore = createTokenStore('old-access', 'old-refresh');
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
 
@@ -71,11 +86,10 @@ describe('Token 刷新冷却期机制', () => {
       refreshCooldownMs: 15000,
     });
 
-    // 第一个请求触发刷新
     queueAxiosError({ status: 401 });
     queueResponse({
       status: 200,
-      data: { accessToken: 'new-access', refreshToken: 'new-refresh' },
+      data: { accessToken: 'token-1', refreshToken: 'refresh-1' },
     });
     queueCustomHandler(async () => ({
       status: 200,
@@ -84,19 +98,32 @@ describe('Token 刷新冷却期机制', () => {
 
     await http.get('/fast');
 
-    // 10 秒后，慢请求返回 401
-    await vi.advanceTimersByTimeAsync(10000);
+    await vi.advanceTimersByTimeAsync(3000);
+
+    queueAxiosError({ status: 401 });
+    queueResponse({
+      status: 200,
+      data: { accessToken: 'token-2', refreshToken: 'refresh-2' },
+    });
+    queueCustomHandler(async (config) => {
+      expect(getHeader(config.headers, 'Authorization')).toBe('Bearer token-2');
+      return { status: 200, data: { result: 'forced-refresh' } };
+    });
+
+    await http.get('/latest-token-rejected-once');
+
+    await vi.advanceTimersByTimeAsync(3000);
 
     queueAxiosError({ status: 401 });
     queueCustomHandler(async (config) => {
-      expect(getHeader(config.headers, 'Authorization')).toBe('Bearer new-access');
-      return { status: 200, data: { result: 'slow-retry' } };
+      expect(getHeader(config.headers, 'Authorization')).toBe('Bearer token-2');
+      throw { status: 401, data: { message: 'still rejected' } };
     });
 
-    const slowResponse = await http.get('/slow');
-
-    expect(slowResponse.data).toEqual({ result: 'slow-retry' });
-    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    await expect(http.get('/latest-token-rejected-again')).rejects.toMatchObject({
+      response: { status: 401, data: { message: 'still rejected' } },
+    });
+    expect(refreshAccessToken).toHaveBeenCalledTimes(2);
   });
 
   it('场景 5：冷却期过后（16 秒）又收到 401 → 正常执行刷新', async () => {
@@ -206,6 +233,25 @@ describe('Token 刷新冷却期机制', () => {
       refreshCooldownMs: 15000,
     });
 
+    let releaseOldRequest: () => void;
+    const oldRequestGate = new Promise<void>((resolve) => {
+      releaseOldRequest = resolve;
+    });
+    let markOldRequestStarted: () => void;
+    const oldRequestStarted = new Promise<void>((resolve) => {
+      markOldRequestStarted = resolve;
+    });
+
+    queueCustomHandler(async (config) => {
+      expect(getHeader(config.headers, 'Authorization')).toBe('Bearer old-access');
+      markOldRequestStarted();
+      await oldRequestGate;
+      throw { status: 401 };
+    });
+
+    const oldRequest = http.get('/within');
+    await oldRequestStarted;
+
     // 第一次刷新
     queueAxiosError({ status: 401 });
     queueResponse({
@@ -219,13 +265,13 @@ describe('Token 刷新冷却期机制', () => {
     // 14.9 秒后，仍在冷却期内
     await vi.advanceTimersByTimeAsync(14900);
 
-    queueAxiosError({ status: 401 });
     queueCustomHandler(async (config) => {
       expect(getHeader(config.headers, 'Authorization')).toBe('Bearer token-1');
       return { status: 200, data: { result: 'within-cooldown' } };
     });
+    releaseOldRequest!();
 
-    await http.get('/within');
+    await oldRequest;
 
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
 
@@ -244,6 +290,43 @@ describe('Token 刷新冷却期机制', () => {
 
     await http.get('/after');
 
+    expect(refreshAccessToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('冷却期内已使用最新刷新 token 仍 401 时允许再次刷新一次', async () => {
+    const tokenStore = createTokenStore('old-access', 'old-refresh');
+    const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
+
+    const http = createHttpClient({
+      axiosConfig: { baseURL: '/api' },
+      getAccessToken: tokenStore.getAccessToken,
+      refreshAccessToken,
+      refreshCooldownMs: 15000,
+    });
+
+    queueAxiosError({ status: 401 });
+    queueResponse({
+      status: 200,
+      data: { accessToken: 'token-1', refreshToken: 'refresh-1' },
+    });
+    queueCustomHandler(async () => ({ status: 200, data: { ok: true } }));
+
+    await http.get('/first');
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    queueAxiosError({ status: 401 });
+    queueResponse({
+      status: 200,
+      data: { accessToken: 'token-2', refreshToken: 'refresh-2' },
+    });
+    queueCustomHandler(async (config) => {
+      expect(getHeader(config.headers, 'Authorization')).toBe('Bearer token-2');
+      return { status: 200, data: { result: 'refreshed-again' }, config };
+    });
+
+    const secondResponse = await http.get('/latest-token-rejected');
+
+    expect(secondResponse.data).toEqual({ result: 'refreshed-again' });
     expect(refreshAccessToken).toHaveBeenCalledTimes(2);
   });
 });

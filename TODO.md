@@ -2,7 +2,8 @@
 
 ## 当前状态
 
-- `fzkit@0.2.0`（含 SSE）已发布：`fzkit`、`fzkit/http-client`、`fzkit/sse` 三入口，ESM/CJS/类型声明齐全，497 个测试通过
+- `fzkit@0.2.1` 已发布，提供 `fzkit`、`fzkit/http-client`、`fzkit/sse` 三个入口，支持 ESM、CJS 和类型声明。
+- 工作区的 401 刷新冷却调整尚未发布，详见 [变更记录](./packages/fzkit/CHANGELOG.md#unreleased)。
 - 发布约定：变更同步写入 `packages/fzkit/CHANGELOG.md` 的 `[Unreleased]`；发布 = 版本 bump + 段落落日期 + `vX.Y.Z` tag，npm 发布（Trusted Publishing）与 GitHub Release 由 Actions 自动完成，已随 `v0.2.0` 验证
 - CI 与 `v*` tag 发布工作流已覆盖；README 含 SSE 会话感知与 OpenAI 兼容示例
 
@@ -28,5 +29,5 @@
 ## 当前边界
 
 - 仓库为 Yarn Workspaces monorepo，根 workspace 不发布；当前只发布 `fzkit` 一个 package（HTTP Client + SSE 两个子路径）
-- axios 全局类型扩展已移除（类型层 breaking，将随 0.3.0 发布）；0.2.0 仍保留该扩展
+- `0.2.1` 已移除 axios 全局类型扩展。请求级 `dedupePolicy` 仅适用于 `createHttpClient` 创建的实例。
 - 不新增 package、playground、文档站或 Changesets，除非接入反馈提出需要

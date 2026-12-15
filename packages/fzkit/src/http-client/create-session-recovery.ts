@@ -110,7 +110,7 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
     return result!;
   };
 
-  const refresh = async (): Promise<RefreshResult> => {
+  const refresh = async (options: { ignoreCooldown?: boolean } = {}): Promise<RefreshResult> => {
     if (!refreshEnabled || !requestRefreshAccessToken) {
       return {
         type: SESSION_RECOVERY_RESULT.transientFailure,
@@ -119,7 +119,11 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
       };
     }
 
-    const sharedRefreshPromise = refreshManager.runRefresh(() => runOwnRefreshTask(), refreshOwner);
+    const sharedRefreshPromise = refreshManager.runRefresh(
+      () => runOwnRefreshTask(),
+      refreshOwner,
+      options
+    );
     void sharedRefreshPromise.catch(() => {});
 
     try {
@@ -165,9 +169,43 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
       };
     }
 
-    const joinedOtherClientRefresh =
+    const isJoiningOtherClient = () =>
       refreshManager.isRefreshing() && refreshManager.getRefreshingOwner() !== refreshOwner;
-    const refreshOutcome = await refresh();
+    let joinedOtherClientRefresh = isJoiningOtherClient();
+    let refreshOutcome = await refresh();
+
+    if (refreshOutcome.type === 'success' && refreshOutcome.result === REFRESH_SKIPPED) {
+      const storeToken = normalizeTokenResult(await getAccessToken()).token;
+      const lastRefreshToken = normalizeTokenResult(refreshManager.getLastRefreshResult()).token;
+
+      if (!storeToken) {
+        return { type: SESSION_RECOVERY_RESULT.loginExpired };
+      }
+
+      if (
+        storeToken === state.usedToken &&
+        (!lastRefreshToken || storeToken !== lastRefreshToken)
+      ) {
+        return { type: SESSION_RECOVERY_RESULT.reject };
+      }
+
+      if (
+        storeToken === state.usedToken &&
+        storeToken === lastRefreshToken &&
+        !refreshManager.wasLastRefreshCooldownBypass()
+      ) {
+        // 读取 store 期间，其他 client 可能已经开始刷新。
+        joinedOtherClientRefresh = isJoiningOtherClient();
+        refreshOutcome = await refresh({ ignoreCooldown: true });
+      } else {
+        return {
+          type: SESSION_RECOVERY_RESULT.retry,
+          token: storeToken,
+          retriedWithStoreToken: state.retriedWithStoreToken,
+          retriedAfterRefresh: true,
+        };
+      }
+    }
 
     if (refreshOutcome.type !== 'success') {
       if (refreshOutcome.type === SESSION_RECOVERY_RESULT.authFailure) {
@@ -185,28 +223,8 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
     }
 
     const refreshResult = refreshOutcome.result;
-
     if (refreshResult === REFRESH_SKIPPED) {
-      const storeToken = normalizeTokenResult(await getAccessToken()).token;
-      const lastRefreshToken = normalizeTokenResult(refreshManager.getLastRefreshResult()).token;
-
-      if (!storeToken) {
-        return { type: SESSION_RECOVERY_RESULT.loginExpired };
-      }
-
-      if (
-        storeToken === state.usedToken &&
-        (!lastRefreshToken || storeToken !== lastRefreshToken)
-      ) {
-        return { type: SESSION_RECOVERY_RESULT.reject };
-      }
-
-      return {
-        type: SESSION_RECOVERY_RESULT.retry,
-        token: storeToken,
-        retriedWithStoreToken: state.retriedWithStoreToken,
-        retriedAfterRefresh: true,
-      };
+      return { type: SESSION_RECOVERY_RESULT.reject };
     }
 
     if (joinedOtherClientRefresh) {

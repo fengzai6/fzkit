@@ -286,13 +286,17 @@ describe('createHttpClient / auth-refresh', () => {
       response: { status: 401, data: { message: 'service still rejects' } },
     });
 
-    // 冷却期内该服务再次 401：跳过 refresh，用最新 token 重试一次后失败
+    // 冷却期内该服务再次用最新 token 401：允许绕过冷却再刷新一次，重试仍 401 后失败
     queueAxiosError({ status: 401, data: { message: 'service rejects again' } });
-    queueAxiosError({ status: 401, data: { message: 'service rejects again after retry' } });
+    queueResponse({
+      status: 200,
+      data: { accessToken: 'newer-access', refreshToken: 'newer-refresh' },
+    });
+    queueAxiosError({ status: 401, data: { message: 'service rejects newer token' } });
 
     await expect(rejectedHttp.get('/forbidden-again')).rejects.toMatchObject({
       isAxiosError: true,
-      response: { status: 401 },
+      response: { status: 401, data: { message: 'service rejects newer token' } },
     });
 
     // 正常服务在共享 manager 下仍可工作，且不触发登出
@@ -304,8 +308,8 @@ describe('createHttpClient / auth-refresh', () => {
 
     const healthy = await healthyHttp.get('/profile');
 
-    expect(healthy.data).toEqual({ ok: true, auth: 'Bearer new-access' });
-    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(healthy.data).toEqual({ ok: true, auth: 'Bearer newer-access' });
+    expect(refreshAccessToken).toHaveBeenCalledTimes(2);
     expect(onAuthFailure).not.toHaveBeenCalled();
   });
 

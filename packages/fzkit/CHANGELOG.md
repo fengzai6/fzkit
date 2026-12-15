@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- HTTP Client 在冷却期内收到 401 时，旧请求优先复用存储中的新 token。若被拒绝的 token 仍是存储中最近一次刷新得到的 token，允许额外刷新一次。成功后重新计时，冷却期内不再绕过限制。
+- 并发请求共享进行中的刷新。加入其他客户端刷新的请求仅在共享存储中的 token 已更新时重试。
+
 ## [0.2.1] - 2026-08-17
 
 ### Changed
@@ -14,7 +19,6 @@
 
 - `http.sse()` 把 axios 默认 headers 里的 `Content-Type: undefined` 强转成字符串 `"undefined"` 发出，并阻止 `json` 选项默认补 `application/json`（消费者端到端验证发现）
 - `fzkit/sse` 类型依赖 DOM lib：纯 Node（`@types/node`）消费者不再需要开启 `lib: ["dom"]`。fetch 透传字段（`body` / `headers` / `credentials` / `cache` / `redirect` / `mode` / `referrerPolicy`）改为从 `typeof fetch` 的 `RequestInit` 结构化提取类型，随消费者环境解析
-
 
 ## [0.2.0] - 2026-08-16
 

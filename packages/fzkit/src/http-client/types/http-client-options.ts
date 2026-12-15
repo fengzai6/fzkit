@@ -4,7 +4,11 @@ import type { BusinessResponseResult, ErrorContext, ErrorMessages } from './comm
 import type { AccessTokenResult } from './token';
 import type { AxiosInstance } from 'axios';
 import type { SseOptions, SseSubscription } from '../sse/types';
-import type { FzkitCallable, FzkitInterceptorManagers, FzkitRequestMethods } from './fzkit-request-config';
+import type {
+  FzkitCallable,
+  FzkitInterceptorManagers,
+  FzkitRequestMethods,
+} from './fzkit-request-config';
 
 export type { RequestDedupePolicy } from './fzkit-request-config';
 
@@ -82,8 +86,9 @@ type HttpClientRefreshControl =
   | {
       /**
        * 刷新 token 后的冷却期（毫秒）。
-       * 在冷却期内收到的 401 请求会跳过刷新，直接使用新 token 重试。
-       * 用于处理刷新完成后，旧请求陆续返回 401 的并发场景。
+       * 冷却期内，使用旧 token 发出的请求收到 401 时会跳过刷新，直接使用新 token 重试。
+       * 若请求已经使用最近一次刷新得到的 token 仍 401，可绕过当前冷却再刷新一次；
+       * 绕过刷新后的 token 在同一冷却窗口内仍 401 时，不会继续强制刷新。
        * 默认 15000（15 秒）。
        *
        * 与 `refreshManager` 互斥；传外部 manager 时请在 `new TokenRefreshManager(ms)` 中配置冷却。

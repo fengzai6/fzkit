@@ -4,14 +4,15 @@
 
 ## Packages
 
-| Package                     | Description                                                                        | Status            |
-| --------------------------- | ---------------------------------------------------------------------------------- | ----------------- |
-| [`fzkit`](./packages/fzkit) | TypeScript utilities; currently includes HTTP client auth refresh / retry / dedupe | preparing release |
+| Package                     | Description                                        | Status                                               |
+| --------------------------- | -------------------------------------------------- | ---------------------------------------------------- |
+| [`fzkit`](./packages/fzkit) | HTTP 客户端（鉴权刷新、重试、去重）与 SSE 流式请求 | [0.2.1](https://www.npmjs.com/package/fzkit/v/0.2.1) |
 
 ## Development
 
 ```bash
 yarn install
+yarn type-check
 yarn workspace fzkit test
 yarn workspace fzkit build
 yarn workspace fzkit check:package

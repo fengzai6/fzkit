@@ -646,7 +646,7 @@ describe('adversarial / auth-refresh', () => {
       expect(totalAuthFailures).toBe(1);
     });
 
-    it('冷却期内后续 401 跳过 refresh，直接用新 token 重试', async () => {
+    it('冷却期内最新刷新 token 401 时允许再刷新一次', async () => {
       vi.useFakeTimers();
       const tokenStore = createTokenStore('old-access', 'old-refresh');
       const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
@@ -668,14 +668,18 @@ describe('adversarial / auth-refresh', () => {
       await vi.advanceTimersByTimeAsync(3_000);
 
       queueAxiosError({ status: 401 });
+      queueResponse({
+        status: 200,
+        data: { accessToken: 'newer-access', refreshToken: 'newer-refresh' },
+      });
       queueCustomHandler(async (config) => ({
         status: 200,
         data: { auth: getHeader(config.headers, 'Authorization') },
         config,
       }));
       const second = await http.get('/second');
-      expect(second.data).toEqual({ auth: 'Bearer new-access' });
-      expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+      expect(second.data).toEqual({ auth: 'Bearer newer-access' });
+      expect(refreshAccessToken).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -779,16 +783,20 @@ describe('adversarial / auth-refresh', () => {
 
       await vi.advanceTimersByTimeAsync(2_000);
 
-      // client2 在冷却期内 401，应跳过 refresh
+      // client2 在冷却期内用最新刷新 token 401，应受控再刷新一次
       queueAxiosError({ status: 401 });
+      queueResponse({
+        status: 200,
+        data: { accessToken: 'newer-access', refreshToken: 'newer-refresh' },
+      });
       queueCustomHandler(async (config) => ({
         status: 200,
         data: { auth: getHeader(config.headers, 'Authorization') },
         config,
       }));
       const second = await http2.get('/second');
-      expect(second.data).toEqual({ auth: 'Bearer new-access' });
-      expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+      expect(second.data).toEqual({ auth: 'Bearer newer-access' });
+      expect(refreshAccessToken).toHaveBeenCalledTimes(2);
     });
 
     it('共享 manager 下 refresh 网络失败时两边都不 onAuthFailure', async () => {
@@ -906,14 +914,18 @@ describe('adversarial / auth-refresh', () => {
 
       await vi.advanceTimersByTimeAsync(2_000);
       queueAxiosError({ status: 401 });
+      queueResponse({
+        status: 200,
+        data: { accessToken: 'newer-access', refreshToken: 'newer-refresh' },
+      });
       queueCustomHandler(async (config) => ({
         status: 200,
         data: { auth: getHeader(config.headers, 'Authorization') },
         config,
       }));
       const second = await http.get('/second');
-      expect(second.data).toEqual({ auth: 'Bearer new-access' });
-      expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+      expect(second.data).toEqual({ auth: 'Bearer newer-access' });
+      expect(refreshAccessToken).toHaveBeenCalledTimes(2);
     });
 
     it('shouldRefreshByResponse 与 onBusinessResponse(Error) 同时命中时，refresh 优先于业务 Error', async () => {

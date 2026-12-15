@@ -51,6 +51,73 @@ describe('TokenRefreshManager', () => {
     expect(calls).toBe(2);
   });
 
+  it('允许调用方在冷却期内显式绕过冷却刷新', async () => {
+    const manager = new TokenRefreshManager(15_000);
+    let calls = 0;
+
+    await manager.runRefresh(async () => {
+      calls += 1;
+      return 'token-1';
+    });
+
+    const forced = await manager.runRefresh(
+      async () => {
+        calls += 1;
+        return 'token-2';
+      },
+      undefined,
+      { ignoreCooldown: true }
+    );
+
+    expect(forced).toBe('token-2');
+    expect(calls).toBe(2);
+  });
+
+  it('冷却期内已有刷新进行时，后续请求优先加入 in-flight 刷新', async () => {
+    const manager = new TokenRefreshManager(15_000);
+    await manager.runRefresh(async () => 'token-1');
+
+    let releaseRefresh: () => void;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    const forcedRefresh = manager.runRefresh(
+      async () => {
+        await refreshGate;
+        return 'token-2';
+      },
+      undefined,
+      { ignoreCooldown: true }
+    );
+
+    await vi.waitFor(() => {
+      expect(manager.isRefreshing()).toBe(true);
+    });
+
+    const joinedRefresh = manager.runRefresh(async () => 'token-3');
+
+    releaseRefresh!();
+
+    await expect(forcedRefresh).resolves.toBe('token-2');
+    await expect(joinedRefresh).resolves.toBe('token-2');
+  });
+
+  it('记录最近一次刷新是否绕过冷却，普通刷新会复位标记', async () => {
+    const manager = new TokenRefreshManager(0);
+
+    expect(manager.wasLastRefreshCooldownBypass()).toBe(false);
+
+    await manager.runRefresh(async () => 'token-1');
+    expect(manager.wasLastRefreshCooldownBypass()).toBe(false);
+
+    await manager.runRefresh(async () => 'token-2', undefined, { ignoreCooldown: true });
+    expect(manager.wasLastRefreshCooldownBypass()).toBe(true);
+
+    await manager.runRefresh(async () => 'token-3');
+    expect(manager.wasLastRefreshCooldownBypass()).toBe(false);
+  });
+
   it('记录最近一次成功 refresh 的结果', async () => {
     const manager = new TokenRefreshManager(15_000);
 

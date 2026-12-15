@@ -20,6 +20,7 @@ export class TokenRefreshManager {
   private refreshingOwner: symbol | null = null;
   private lastRefreshTime: number | null = null;
   private lastRefreshResult: AccessTokenResult = null;
+  private lastRefreshIgnoredCooldown = false;
   private readonly cooldownMs: number;
   private refreshScopeKey: string | symbol | null = null;
 
@@ -56,30 +57,43 @@ export class TokenRefreshManager {
     return this.lastRefreshResult;
   }
 
+  /** @internal 供 createHttpClient 避免冷却期最新 token 401 后重复强刷。 */
+  wasLastRefreshCooldownBypass(): boolean {
+    return this.lastRefreshIgnoredCooldown;
+  }
+
   /** @internal 供 createHttpClient 内部调用。 */
   async runRefresh(
     task: () => Promise<AccessTokenResult>,
-    owner?: symbol
+    owner?: symbol,
+    options: { ignoreCooldown?: boolean } = {}
   ): Promise<AccessTokenResult | typeof REFRESH_SKIPPED> {
+    if (this.refreshingPromise) {
+      return this.refreshingPromise;
+    }
+
     // 冷却期内跳过刷新
-    if (this.lastRefreshTime !== null && Date.now() - this.lastRefreshTime < this.cooldownMs) {
+    if (
+      !options.ignoreCooldown &&
+      this.lastRefreshTime !== null &&
+      Date.now() - this.lastRefreshTime < this.cooldownMs
+    ) {
       return REFRESH_SKIPPED;
     }
 
-    if (!this.refreshingPromise) {
-      this.refreshingOwner = owner ?? null;
-      this.refreshingPromise = (async () => {
-        try {
-          const result = await task();
-          this.lastRefreshTime = Date.now();
-          this.lastRefreshResult = result;
-          return result;
-        } finally {
-          this.refreshingPromise = null;
-          this.refreshingOwner = null;
-        }
-      })();
-    }
+    this.refreshingOwner = owner ?? null;
+    this.refreshingPromise = (async () => {
+      try {
+        const result = await task();
+        this.lastRefreshTime = Date.now();
+        this.lastRefreshResult = result;
+        this.lastRefreshIgnoredCooldown = options.ignoreCooldown === true;
+        return result;
+      } finally {
+        this.refreshingPromise = null;
+        this.refreshingOwner = null;
+      }
+    })();
 
     return this.refreshingPromise;
   }
