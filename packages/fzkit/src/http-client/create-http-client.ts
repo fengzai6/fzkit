@@ -11,6 +11,7 @@ import { DedupeManager } from './dedupe-manager';
 import { resolveHttpClientOptions } from './resolve-http-client-options';
 import { TokenRefreshManager } from './token-refresh-manager';
 import type { ErrorContext, InternalAxiosRequestState } from './types/common';
+import { LEGACY_TOKEN_OPTIONS } from './types/http-client-options';
 import type { HttpClientInstance, HttpClientOptions } from './types/http-client-options';
 import type { AccessTokenResult } from './types/token';
 import { cloneDeep } from './utils/common';
@@ -34,11 +35,8 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
   options: HttpClientOptions<T>
 ): HttpClientInstance => {
   const resolvedOptions = resolveHttpClientOptions(options);
-  const credential = 'credential' in options ? options.credential : undefined;
-  if (
-    credential &&
-    (options.getAccessToken || options.refreshAccessToken || options.refreshManager)
-  ) {
+  const { credential } = options;
+  if (credential && LEGACY_TOKEN_OPTIONS.some((key) => options[key] !== undefined)) {
     throw new Error('credential cannot be combined with legacy token management');
   }
   const getAccessToken = options.getAccessToken ?? (() => null);
@@ -344,7 +342,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
 
   const canReplayCredential = (config: InternalAxiosRequestConfig & InternalAxiosRequestState) =>
     !config.__authRetried &&
-    ['get', 'head', 'options'].includes(config.method ?? 'get') &&
+    ['get', 'head', 'options'].includes(config.method?.toLowerCase() ?? 'get') &&
     config.data == null;
 
   const retryAfterRefresh = async (
@@ -370,6 +368,7 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       config.__authRetried = true;
       config.__headersPrepared = false;
       config.__credentialReplay = updated;
+      config.headers = AxiosHeaders.from(config.headers);
       config.headers.delete(resolvedOptions.accessTokenHeaderName);
       return replayRequest(config);
     }
@@ -549,10 +548,9 @@ export const createHttpClient = <T extends AccessTokenResult = AccessTokenResult
       // - refresh 回调内同步发起的请求不再重入 refresh
       // - 显式鉴权 / skipRefreshUrls 不走主会话业务刷新
       if (
+        (!credential || canReplayCredential(config)) &&
         (resolvedOptions.shouldRefreshByResponse(response) ||
-          (credential &&
-            response.status === resolvedOptions.unauthorizedStatusCode &&
-            canReplayCredential(config))) &&
+          (credential && response.status === resolvedOptions.unauthorizedStatusCode)) &&
         (credential || sessionRecovery.isRefreshEnabled()) &&
         !config.__insideRefreshAccessToken &&
         !shouldBypassSessionRecovery({

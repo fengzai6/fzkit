@@ -167,12 +167,7 @@ describe('createSessionRecovery', () => {
         retriedWithStoreToken: false,
         retriedAfterRefresh: false,
       })
-    ).resolves.toEqual({
-      type: 'retry',
-      token: 'token-2',
-      retriedWithStoreToken: false,
-      retriedAfterRefresh: true,
-    });
+    ).resolves.toEqual({ type: 'reject' });
     expect(refreshAccessToken).not.toHaveBeenCalled();
   });
 

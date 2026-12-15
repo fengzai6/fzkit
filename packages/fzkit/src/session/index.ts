@@ -60,7 +60,7 @@ const expiry = (value: CredentialToken): number => {
 };
 
 const tokenOf = (value: CredentialToken) =>
-  typeof value === 'string' ? value : (value?.token ?? null);
+  (typeof value === 'string' ? value : value?.token) || null;
 
 /** 每次登录创建新实例。首次按需读取，后续由刷新结果更新内存及可选的外部存储。 */
 export const createCredential = (options: CredentialOptions): Credential => {
@@ -80,8 +80,9 @@ export const createCredential = (options: CredentialOptions): Credential => {
 
   const publish = (value: CredentialToken, version: number) => {
     checkActive();
-    expiresAt = expiry(value);
-    current = Object.freeze({ token: tokenOf(value), version });
+    const token = tokenOf(value);
+    expiresAt = token ? expiry(value) : Infinity;
+    current = Object.freeze({ token, version });
     issued.add(current);
     return current;
   };
@@ -89,13 +90,11 @@ export const createCredential = (options: CredentialOptions): Credential => {
   // 立即停用；仅等待已开始的存储写操作，不等待网络请求。
   const clear = () =>
     (clearing ??= Promise.resolve().then(async () => {
-      try {
-        await writing;
-      } finally {
-        current = undefined;
-        if (options.clearToken) await options.clearToken();
-        else if (!options.cookie) await options.setToken?.(null);
-      }
+      // 已作废的写入失败由 refresh 透传，不影响清理结果。
+      await writing?.catch(() => {});
+      current = undefined;
+      if (options.clearToken) await options.clearToken();
+      else if (!options.cookie) await options.setToken?.(null);
     }));
 
   const expire = async (error: unknown): Promise<never> => {

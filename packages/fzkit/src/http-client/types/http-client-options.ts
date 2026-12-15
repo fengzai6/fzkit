@@ -301,20 +301,30 @@ type LegacyHttpClientOptions<T extends AccessTokenResult> = {
   ) => AxiosError | Error | void | Promise<AxiosError | Error | void>;
 } & HttpClientRefreshControl;
 
+/** @internal */
+export const LEGACY_TOKEN_OPTIONS = [
+  'getAccessToken',
+  'refreshAccessToken',
+  'refreshManager',
+  'refreshScopeKey',
+  'refreshCooldownMs',
+  'onAuthFailure',
+  'refreshBufferMs',
+  'refreshFailureCodes',
+  'isRefreshFailure',
+  'errorMessages',
+] as const;
+
+type LegacyTokenOption = (typeof LEGACY_TOKEN_OPTIONS)[number];
+
 /** 共享凭据模式只对无请求体的 GET、HEAD、OPTIONS 自动恢复一次。 */
 export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> =
-  | LegacyHttpClientOptions<T>
-  | (Omit<
-      LegacyHttpClientOptions<T>,
-      'axiosConfig' | 'getAccessToken' | 'refreshAccessToken' | keyof HttpClientRefreshControl
-    > & {
+  | (LegacyHttpClientOptions<T> & { credential?: never })
+  | (Omit<LegacyHttpClientOptions<T>, 'axiosConfig' | LegacyTokenOption> & {
+      [K in LegacyTokenOption]?: never;
+    } & {
       credential: Credential;
       axiosConfig?: AxiosRequestConfig;
-      getAccessToken?: never;
-      refreshAccessToken?: never;
-      refreshManager?: never;
-      refreshScopeKey?: never;
-      refreshCooldownMs?: never;
     });
 
 /**

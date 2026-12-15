@@ -182,18 +182,10 @@ export const createSessionRecovery = <T extends AccessTokenResult>({
         return { type: SESSION_RECOVERY_RESULT.loginExpired };
       }
 
-      if (
-        storeToken === state.usedToken &&
-        (!lastRefreshToken || storeToken !== lastRefreshToken)
-      ) {
-        return { type: SESSION_RECOVERY_RESULT.reject };
-      }
-
-      if (
-        storeToken === state.usedToken &&
-        storeToken === lastRefreshToken &&
-        !refreshManager.wasLastRefreshCooldownBypass()
-      ) {
+      if (storeToken === state.usedToken) {
+        if (storeToken !== lastRefreshToken || refreshManager.wasLastRefreshCooldownBypass()) {
+          return { type: SESSION_RECOVERY_RESULT.reject };
+        }
         // 读取 store 期间，其他 client 可能已经开始刷新。
         joinedOtherClientRefresh = isJoiningOtherClient();
         refreshOutcome = await refresh({ ignoreCooldown: true });

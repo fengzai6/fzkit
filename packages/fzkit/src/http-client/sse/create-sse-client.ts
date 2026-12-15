@@ -343,7 +343,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
             try {
               return void connect(undefined, await credential.recover(snapshot));
             } catch (error) {
-              if (!isClosed()) reportError(error, response.status);
+              if (!isClosed()) reportError(error);
             }
           } else {
             reportError(

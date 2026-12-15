@@ -36,6 +36,10 @@ describe('attachAxiosSession', () => {
 
   it('validateStatus 允许 401 时也恢复，HEAD 不重复转换', async () => {
     const { client, credential } = setup();
+    client.interceptors.request.use((config) => {
+      config.method = 'HEAD';
+      return config;
+    });
     const transformRequest = vi.fn(() => undefined);
     queueResponse({ status: 401, data: null });
     queueResponse({ status: 200, data: null });
@@ -137,6 +141,7 @@ describe('attachAxiosSession', () => {
     queueCustomHandler(replay);
     await expect(client.get('/orders', { signal: controller.signal })).rejects.toMatchObject({
       code: 'ERR_CANCELED',
+      config: { url: '/orders' },
     });
     expect(replay).not.toHaveBeenCalled();
   });

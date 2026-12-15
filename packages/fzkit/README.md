@@ -2,7 +2,7 @@
 
 为 HTTP、WebSocket 和 SSE 共享登录凭据。可以保留现有客户端，只引入 `fzkit/session`。
 
-## 0.3.0 快速开始
+## 0.3.1 快速开始
 
 ```bash
 npm install fzkit
@@ -58,6 +58,8 @@ async function onAuthRequired() {
 - 只用 `fzkit/session` 或独立 `fzkit/sse` 无需安装 Axios。根入口、`fzkit/http-client` 和 `fzkit/axios` 需要另装 `axios@^1.7.0`，使用前请确认项目已声明它。
 - 旧 `getAccessToken` / `refreshAccessToken` 配置仍可用。冷却期内最近刷新的凭据若再次被拒绝，可额外刷新一次。迁移时按服务逐个切换，避免叠加两套自动刷新拦截器。
 - `createHttpClient({ credential: platform })` 可共用 HTTP 和 `http.sse()` 的登录态。独立 SSE 使用 `createSseClient({ credential: platform })`。
+- 切换到 `credential` 时移除旧的 `getAccessToken`、`refreshAccessToken`、`refreshManager`、`refreshScopeKey` 和 `refreshCooldownMs`。用同一凭据实例共享刷新，旧冷却窗口不适用于此模式。
+- 将 `onAuthFailure` 中的登录失效处理迁到 `createCredential({ onExpired })`，将 `refreshFailureCodes` 和 `isRefreshFailure` 的判断移到 `refresh` 或 `isExpired`。`refreshBufferMs` 和 `errorMessages` 没有直接对应项，提前续期和错误文案由应用处理。这些旧选项与 `credential` 互斥。
 - 已有 Axios 实例可用 `import { attachAxiosSession } from 'fzkit/axios'`；`const detach = attachAxiosSession(instance, platform)`，用完调用 `detach()`。只绑定可信服务专用实例，刷新请求用未绑定的客户端。适配器仅对没有请求体的 GET、HEAD、OPTIONS 在 401 时重放一次，显式鉴权不接管。
 - 纯 Cookie 可用 `createCredential({ cookie: true, refresh: renewCookie })`。由服务端续期，跨域携带 Cookie 的选项和退出时的服务端注销由应用处理。刷新异常默认透传；只有明确失效才用 `isExpired(error)` 分类。
 
@@ -380,7 +382,7 @@ const http = createHttpClient({
      - 主会话 + 启用刷新：
        - 刷新后重放仍返回 401 → 只失败该请求，不再刷新，也不触发 `onAuthFailure`
        - store 中已有不同的 token → 优先使用它重试一次
-       - 冷却期内，若请求使用的 token、store 当前值和最近一次刷新结果一致 → 允许额外刷新一次。成功后重新计算冷却时间，在此期间不再绕过冷却
+       - 冷却期内，若请求使用的 token、store 当前值和最近一次刷新结果一致 → 允许额外刷新一次。成功后重新计算冷却时间，在此期间不再绕过冷却；同一 token 再次被拒绝时直接失败，不原样重发
        - 冷却期外 → 正常刷新并重放一次
      - 主会话 + 未启用刷新 → `onAuthFailure`
    - 其他错误再走 `retryPolicy`
@@ -553,7 +555,8 @@ sub.close(); // 手动关闭：onClose 收到 'manual'，只触发一次
 - POST 自动重连只支持可重放 body；`ReadableStream` body 必须设置 `reconnect: false`。
 - `onMessage` 接收所有事件；未声明 `event:` 时事件名为 `message`，data 保留原始字符串。默认异步处理器不保证按序完成；`sequentialMessages: true` 可串行处理并暂停读取形成背压。
 - `onOpen` / `onMessage` 处理器出错（同步 throw 或异步 rejection）会通过 `onError` 上报；`onOpen` 失败会终态关闭订阅，`onMessage` 失败不会中断流。`onRetry` / `onError` / `onClose` 为通知型回调，内部异常被忽略。
-- 鉴权终态错误（401 无法恢复）与 HTTP 请求一致走客户端级 `onError`（带 `type` 上下文），订阅级 `onError` 不会重复收到；订阅关闭仍会触发 `onClose('error')`。
+- 旧版 `http.sse()`：鉴权错误已由客户端级 `onError` 报告时，订阅级 `onError` 不重复通知。瞬时刷新失败可按重连策略退避。
+- `credential` 模式（包括 `http.sse()` 和独立 SSE）：`recover()` 失败只通知订阅级 `onError`，随后 `onClose('error')`，即使是临时网络错误也不会自动重连。`SseError.cause` 保留原始异常，`status` 不沿用触发刷新的 401。应用可按实际原因重新订阅；订阅关闭本身不代表登录失效。
 - `SseError` 携带 `status` 与最终请求 `url`，便于多订阅场景排障。
 
 ### 断点续传

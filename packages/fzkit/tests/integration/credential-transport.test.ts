@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { createHttpClient } from '../../src/http-client';
 import { createSseClient, type SseOptions } from '../../src/sse';
 import type { Credential } from '../../src/session';
@@ -24,6 +24,93 @@ function consume(sse: ReturnType<typeof createSseClient>, options: SseOptions) {
 }
 
 describe('credential transport', () => {
+  it.each(['post', 'get'])('preserves a non-replayable %s business response', async (method) => {
+    const { credential } = credentialFixture();
+    const onBusinessResponse = vi.fn();
+    const http = createHttpClient({
+      credential,
+      shouldRefreshByResponse: () => true,
+      onBusinessResponse,
+    });
+    queueResponse({ status: 200, data: 'expired' });
+    const response = await http.request({
+      method,
+      url: '/orders',
+      data: method === 'get' ? 'body' : undefined,
+    });
+    expect(response).toMatchObject({ status: 200, data: 'expired' });
+    expect(onBusinessResponse).toHaveBeenCalledExactlyOnceWith(response);
+    expect(credential.recover).not.toHaveBeenCalled();
+  });
+
+  it('passes a repeated business failure to the business hook after one replay', async () => {
+    const { credential } = credentialFixture();
+    const onBusinessResponse = vi.fn();
+    const http = createHttpClient({
+      credential,
+      shouldRefreshByResponse: () => true,
+      onBusinessResponse,
+    });
+    queueResponse({ status: 200, data: 'expired' });
+    queueResponse({ status: 200, data: 'still expired' });
+    const response = await http.get('/orders');
+    expect(response.data).toBe('still expired');
+    expect(onBusinessResponse).toHaveBeenCalledExactlyOnceWith(response);
+    expect(credential.recover).toHaveBeenCalledTimes(1);
+  });
+
+  const legacyKeys = [
+    'getAccessToken',
+    'refreshAccessToken',
+    'refreshManager',
+    'refreshScopeKey',
+    'refreshCooldownMs',
+    'onAuthFailure',
+    'refreshBufferMs',
+    'refreshFailureCodes',
+    'isRefreshFailure',
+    'errorMessages',
+  ] as const;
+
+  it('excludes legacy options from the credential branch', () => {
+    type Options = Extract<Parameters<typeof createHttpClient>[0], { credential: Credential }>;
+    expectTypeOf<Options[(typeof legacyKeys)[number]]>().toEqualTypeOf<undefined>();
+  });
+
+  it.each(legacyKeys)('rejects defined legacy option %s with a credential', (key) => {
+    const { credential } = credentialFixture();
+    expect(() => createHttpClient({ credential, [key]: 0 })).toThrow(/legacy/);
+  });
+
+  it('reports SSE recovery errors only to the subscription without a handshake status', async () => {
+    const { credential } = credentialFixture();
+    const cause = new Error('storage failed');
+    credential.recover.mockRejectedValueOnce(cause);
+    const onError = vi.fn();
+    const globalError = vi.fn();
+    const fetch = vi.fn(async () => new Response(null, { status: 401 }));
+    const http = createHttpClient({ credential, onError: globalError });
+    expect(await consume(http.sse, { fetch, onError })).toBe('error');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0].cause).toBe(cause);
+    expect(onError.mock.calls[0][0].status).toBeUndefined();
+    expect(globalError).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['method', 'headers'])('handles adapter-normalized %s on replay', async (field) => {
+    const { credential } = credentialFixture();
+    const http = createHttpClient({ credential });
+    queueCustomHandler(async (config) => {
+      if (field === 'method') config.method = 'GET';
+      else Object.assign(config, { headers: config.headers.toJSON() });
+      throw { status: 401 };
+    });
+    queueResponse({ status: 200, data: true });
+    const result = await http.get('/orders');
+    expect(result.config.headers.get('Authorization')).toBe('Bearer updated');
+  });
+
   it('handles a 401 accepted by validateStatus once', async () => {
     const { credential } = credentialFixture();
     const http = createHttpClient({ credential });

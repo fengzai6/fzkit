@@ -42,7 +42,7 @@ function matchesService(baseURL: string | undefined, request: InternalAxiosReque
 
 function checkCanceled(config: InternalAxiosRequestConfig) {
   config.cancelToken?.throwIfRequested();
-  if (config.signal?.aborted) throw new axios.CanceledError('canceled');
+  if (config.signal?.aborted) throw new axios.CanceledError('canceled', config);
 }
 
 /** 绑定到可信服务专用实例。刷新请求应使用未绑定该凭据的实例。 */
@@ -60,7 +60,8 @@ export function attachAxiosSession(instance: AxiosInstance, credential: Credenti
       const snapshot = await credential.getCredential();
       checkCanceled(request);
       if (snapshot.token) request.headers.set('Authorization', `Bearer ${snapshot.token}`);
-      if (request.data != null || !['get', 'head', 'options'].includes(request.method ?? '')) {
+      const method = request.method?.toLowerCase() ?? '';
+      if (request.data != null || !['get', 'head', 'options'].includes(method)) {
         return send(request);
       }
 

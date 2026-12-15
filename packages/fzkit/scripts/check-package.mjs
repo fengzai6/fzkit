@@ -10,6 +10,7 @@ const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ROOT_RUNTIME_EXPORTS = ['createHttpClient'];
 const HTTP_CLIENT_RUNTIME_EXPORTS = ['SseError', 'TokenRefreshManager', 'createHttpClient'];
 const SSE_RUNTIME_EXPORTS = ['SseError', 'createSseClient'];
+const SESSION_RUNTIME_EXPORTS = ['createCredential', 'createSession'];
 const REQUIRED_FILES = [
   'LICENSE',
   'README.md',
@@ -95,6 +96,8 @@ assertExports(sseEsm, SSE_RUNTIME_EXPORTS, 'ESM sse');
 assertExports(rootCjs, ROOT_RUNTIME_EXPORTS, 'CJS 根入口');
 assertExports(httpClientCjs, HTTP_CLIENT_RUNTIME_EXPORTS, 'CJS http-client');
 assertExports(sseCjs, SSE_RUNTIME_EXPORTS, 'CJS sse');
+assertExports(await import('fzkit/session'), SESSION_RUNTIME_EXPORTS, 'ESM session');
+assertExports(require('fzkit/session'), SESSION_RUNTIME_EXPORTS, 'CJS session');
 assertExports(await import('fzkit/axios'), ['attachAxiosSession'], 'ESM axios');
 assertExports(require('fzkit/axios'), ['attachAxiosSession'], 'CJS axios');
 

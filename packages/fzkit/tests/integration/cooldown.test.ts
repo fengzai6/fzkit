@@ -114,15 +114,17 @@ describe('Token 刷新冷却期机制', () => {
 
     await vi.advanceTimersByTimeAsync(3000);
 
-    queueAxiosError({ status: 401 });
-    queueCustomHandler(async (config) => {
+    const rejected = vi.fn<Parameters<typeof queueCustomHandler>[0]>(async (config) => {
       expect(getHeader(config.headers, 'Authorization')).toBe('Bearer token-2');
       throw { status: 401, data: { message: 'still rejected' } };
     });
+    queueCustomHandler(rejected);
+    queueCustomHandler(rejected);
 
     await expect(http.get('/latest-token-rejected-again')).rejects.toMatchObject({
       response: { status: 401, data: { message: 'still rejected' } },
     });
+    expect(rejected).toHaveBeenCalledTimes(1);
     expect(refreshAccessToken).toHaveBeenCalledTimes(2);
   });
 

@@ -97,6 +97,41 @@ it('allows detached handlers and rejects direct recursion instead of waiting on 
   await expect(recursive.refresh()).rejects.toThrow(/recursive/i);
 });
 
+it.each(['', { token: '', expiresAt: 0 }])(
+  'treats empty stored token %j as absent',
+  async (value) => {
+    const credential = createCredential({ getToken: () => value, refresh: () => 'new' });
+    expect(await credential.getCredential()).toEqual({ token: null, version: 0 });
+  }
+);
+
+it.each([false, true])(
+  'ignores a stale write failure while clearing (clear fails: %s)',
+  async (fails) => {
+    let rejectWrite!: (error: Error) => void;
+    const clearToken = vi.fn(() => {
+      if (fails) throw new Error('clear failed');
+    });
+    const credential = createCredential({
+      getToken: () => 'old',
+      refresh: () => 'new',
+      setToken: () =>
+        new Promise<void>((_, reject) => {
+          rejectWrite = reject;
+        }),
+      clearToken,
+    });
+    const pending = credential.refresh();
+    await vi.waitFor(() => expect(rejectWrite).toBeDefined());
+    const clearing = credential.clear();
+    rejectWrite(new Error('write failed'));
+    await expect(pending).rejects.toThrow('write failed');
+    if (fails) await expect(clearing).rejects.toThrow('clear failed');
+    else await expect(clearing).resolves.toBeUndefined();
+    expect(clearToken).toHaveBeenCalledTimes(1);
+  }
+);
+
 it('waits for a pending storage write before clearing the credential', async () => {
   let finish!: () => void;
   const writes: (string | null)[] = [];

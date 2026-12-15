@@ -14,6 +14,8 @@ Status: implemented
 
 ## Alternatives considered
 
+凭据模式下 SSE 续期失败时，自动重连能减少短时断网的影响，但 `Credential` 不区分可恢复失败与已清理状态。由订阅的 `onError` 接收原始原因并关闭该订阅，应用按业务决定是否重试，避免误用建连 401、重复上报或持续重试失效凭据。
+
 保留单一 HTTP 工厂可以少配置，但已有客户端和 WebSocket 不能独立复用。让凭据变更自动触发所有连接重建可以简化部分服务的鉴权，却会打断只校验握手的服务并丢失订阅。
 
 ## Consequences
