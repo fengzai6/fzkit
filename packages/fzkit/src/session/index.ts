@@ -1,3 +1,5 @@
+import { readWithRefreshHandler, type RefreshFailureHandler } from './credential-read';
+
 type Awaitable<T> = T | Promise<T>;
 
 export type CredentialToken = string | { token: string; expiresAt?: Date | string | number };
@@ -199,7 +201,7 @@ export const createCredential = <T = CredentialToken>(
     return current ?? publish(resolve(value), 0);
   };
 
-  const getCredential = async () => {
+  const getCredential = async (onRefreshFailure?: RefreshFailureHandler) => {
     checkActive();
     if (!current && !refreshing) {
       await (loading ??= load().finally(() => {
@@ -207,15 +209,17 @@ export const createCredential = <T = CredentialToken>(
       }));
       checkActive();
     }
-    if (refreshing) return refreshing;
-    if (!current || Date.now() >= refreshAt) return refresh();
-    return current;
+    if (!refreshing && current && Date.now() < refreshAt) return current;
+    const pending = refreshing ?? refresh();
+    return onRefreshFailure ? pending.catch(onRefreshFailure) : pending;
   };
 
   return {
     clear,
     refresh,
-    getCredential,
+    getCredential: Object.assign(() => getCredential(), {
+      [readWithRefreshHandler]: getCredential,
+    }),
     async recover(rejected) {
       checkActive();
       if (!issued.has(rejected)) throw new Error('Foreign credential snapshot');

@@ -211,6 +211,8 @@ const http = createHttpClient({
 | `onBusinessResponse` | 成功响应拦截：`void` 继续，`Error` / throw 失败，完整 `AxiosResponse` 替换响应 |
 | `onError`            | 请求失败 / 刷新失败钩子，可替换错误；`return Error` 与 `throw` 都会进入该钩子  |
 
+使用 `createCredential` 时，请求发送前等待续期失败和收到 401 后恢复失败，都会以 `context.type === 'refresh'` 通知 `onError`。多条请求共享一次失败的续期时，每条请求各通知一次。首次读取 `store.read()` 失败和业务请求本身失败则归为 `'request'`。
+
 ```ts
 const http = createHttpClient({
   axiosConfig: { baseURL: '/api' },

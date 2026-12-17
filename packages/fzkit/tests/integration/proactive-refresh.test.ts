@@ -6,7 +6,9 @@ import { getHeader, queueAxiosError, queueCustomHandler } from '../test-utils/ht
 
 afterEach(() => vi.useRealTimers());
 
-it('does not dispatch a failed renewal through the business retry policy', async () => {
+it('reports a failed renewal once as refresh without sending or retrying the upload', async () => {
+  const onError = vi.fn();
+  const send = vi.fn();
   const shouldRetry = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
   const credential = createCredential({
     store: { read: () => ({ token: 'old', expiresAt: Date.now() + 1_000 }) },
@@ -15,11 +17,55 @@ it('does not dispatch a failed renewal through the business retry policy', async
   });
   const http = createHttpClient({
     credential,
+    onError,
+    axiosConfig: { adapter: send },
     retryPolicy: { maxRetries: 1, shouldRetry, retryDelay: () => 0 },
   });
   queueAxiosError({ status: 503 });
   await expect(http.post('/upload', 'body')).rejects.toMatchObject({ response: { status: 503 } });
+  expect(send).not.toHaveBeenCalled();
   expect(shouldRetry).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ response: expect.objectContaining({ status: 503 }) }),
+    { type: 'refresh' }
+  );
+});
+
+it('reports a shared renewal failure once per waiting request without changing the session error', async () => {
+  const failure = new Error('offline');
+  const refresh = vi.fn().mockRejectedValue(failure);
+  const credential = createCredential({
+    store: { read: () => ({ token: 'old', expiresAt: 1 }) },
+    refresh,
+  });
+  const onError = vi.fn();
+  const http = createHttpClient({ credential, onError });
+  await Promise.all([
+    expect(http.get('/orders')).rejects.toThrow('offline'),
+    expect(http.post('/upload', 'body')).rejects.toThrow('offline'),
+    expect(credential.getCredential()).rejects.toBe(failure),
+  ]);
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(onError.mock.calls.map(([, context]) => context.type)).toEqual(['refresh', 'refresh']);
+  expect(onError.mock.calls[0][0]).not.toBe(onError.mock.calls[1][0]);
+});
+
+it('keeps initial storage failures separate from renewal failures even for the same error', async () => {
+  const failure = new Error('offline');
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce({ token: 'old', expiresAt: 1 })
+    .mockRejectedValue(failure);
+  const refresh = vi.fn().mockRejectedValue(failure);
+  const onError = vi.fn();
+  for (const type of ['refresh', 'request']) {
+    const credential = createCredential({ store: { read }, refresh });
+    const http = createHttpClient({ credential, onError });
+    await expect(http.get('/orders')).rejects.toThrow('offline');
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(Error), { type });
+    onError.mockClear();
+  }
+  expect(refresh).toHaveBeenCalledOnce();
 });
 
 it('shares the projected result with HTTP and SSE after one complete write', async () => {

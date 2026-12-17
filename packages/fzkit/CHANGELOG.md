@@ -14,6 +14,10 @@
 
 - `createCredential` 支持 `refreshBufferMs`，默认 `0`。读取进入窗口的凭据时等待续期完成，同一实例上的并发请求共享结果。
 
+### Fixed
+
+- `createHttpClient` 在发送前等待凭据续期失败时，按请求调用一次 `onError`，来源为 `refresh`，与 401 后恢复失败一致。初次读取存储失败仍归为 `request`。
+
 ## [0.3.1] - 2026-12-15
 
 ### Changed

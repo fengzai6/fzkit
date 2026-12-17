@@ -1,5 +1,6 @@
 import axios, { AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
 import type { CredentialSnapshot } from '../session';
+import { readCredential } from '../session/credential-read';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './constants';
 import { createDedupeAdapter } from './create-dedupe-adapter';
 import { DedupeManager } from './dedupe-manager';
@@ -15,6 +16,14 @@ import { resolveRetryPolicy, shouldSkipRefresh, shouldSkipRefreshUrl } from './u
 import { formatAccessToken, resolveAuthFingerprint, sanitizeProviderHeaders } from './utils/token';
 
 type Request = InternalAxiosRequestConfig & InternalAxiosRequestState;
+
+class RefreshFailure {
+  constructor(readonly cause: unknown) {}
+}
+
+function throwRefreshFailure(error: unknown): never {
+  throw new RefreshFailure(error);
+}
 
 export const createHttpClient = (options: HttpClientOptions = {}): HttpClientInstance => {
   const settings = resolveHttpClientOptions(options);
@@ -89,7 +98,7 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     delete config.__credentialReplay;
     let snapshot: CredentialSnapshot | undefined;
     if (credential && !config.auth && headers.get(name) == null) {
-      snapshot = updated ?? (await credential.getCredential());
+      snapshot = updated ?? (await readCredential(credential, throwRefreshFailure));
       if (snapshot.token) {
         headers.set(name, formatAccessToken(prefix, snapshot.token));
         config.__tokenInjected = true;
@@ -161,6 +170,7 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
       return response;
     },
     async (error: unknown) => {
+      if (error instanceof RefreshFailure) return reject(cloneError(error.cause), 'refresh');
       if (!axios.isAxiosError(error) || !error.config || !prepared.has(error.config)) {
         return reject(error, 'request');
       }
