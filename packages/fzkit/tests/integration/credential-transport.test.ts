@@ -1,3 +1,4 @@
+import { AxiosError } from 'axios';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { createHttpClient } from '../../src/http-client';
 import { createSseClient, type SseOptions } from '../../src/sse';
@@ -73,8 +74,8 @@ describe('credential transport', () => {
   ] as const;
 
   it('excludes legacy options from the credential branch', () => {
-    type Options = Parameters<typeof createHttpClient>[0];
-    expectTypeOf<Extract<keyof Options, (typeof legacyKeys)[number]>>().toEqualTypeOf<never>();
+    type Options = NonNullable<Parameters<typeof createHttpClient>[0]>;
+    expectTypeOf<Options[(typeof legacyKeys)[number]]>().toEqualTypeOf<undefined>();
   });
 
   it.each(legacyKeys)('rejects defined legacy option %s with a credential', (key) => {
@@ -85,6 +86,45 @@ describe('credential transport', () => {
 
   it('rejects the old standalone SSE refresh pipeline', () => {
     expect(() => createSseClient({ createAuthSession: vi.fn() } as never)).toThrow(/credential/i);
+  });
+
+  it.each([429, 511])('stops static SSE POST on auth status %i', async (status) => {
+    const http = createHttpClient({ unauthorizedStatusCode: status });
+    const fetch = vi.fn(async () => new Response(null, { status }));
+    const onError = vi.fn();
+    const reason = await consume(http.sse, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer static' },
+      json: { task: 'generate' },
+      reconnect: undefined,
+      maxRetries: 1,
+      retryDelay: () => 0,
+      fetch,
+      onError,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(reason).toBe('error');
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status }));
+  });
+
+  it('uses a credential supplied by a prototype getter for both HTTP and SSE', async () => {
+    const { credential } = credentialFixture();
+    class Options {
+      get credential() {
+        return credential;
+      }
+    }
+    const http = createHttpClient(new Options());
+    queueCustomHandler(async (config) => ({ data: config.headers.get('Authorization') }));
+    const response = await http.get('/profile');
+    let streamAuth: string | null = null;
+    await consume(http.sse, {
+      fetch: async (_, init) => {
+        streamAuth = new Headers(init?.headers).get('Authorization');
+        return new Response('', { headers: { 'Content-Type': 'text/event-stream' } });
+      },
+    });
+    expect([response.data, streamAuth]).toEqual(['Bearer initial', 'Bearer initial']);
   });
 
   it('reports SSE recovery errors only to the subscription without a handshake status', async () => {
@@ -124,6 +164,30 @@ describe('credential transport', () => {
     const response = await http.get('/orders', { validateStatus: () => true });
     expect(response.status).toBe(200);
     expect(credential.recover).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replay a copied request that the adapter turned into a POST', async () => {
+    const { credential } = credentialFixture();
+    let sent = 0;
+    const http = createHttpClient({
+      credential,
+      axiosConfig: {
+        adapter: async (request) => {
+          sent++;
+          const config = { ...request, method: 'post', data: 'body' };
+          throw new AxiosError('unauthorized', 'ERR_BAD_REQUEST', config, null, {
+            config,
+            status: 401,
+            statusText: 'Unauthorized',
+            headers: {},
+            data: null,
+          });
+        },
+      },
+    });
+    await expect(http.get('/jobs')).rejects.toMatchObject({ response: { status: 401 } });
+    expect(credential.recover).not.toHaveBeenCalled();
+    expect(sent).toBe(1);
   });
 
   it('does not replay a POST on EOF by default', async () => {

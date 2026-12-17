@@ -1,5 +1,6 @@
 import type { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { Credential } from '../../session';
+import type { LEGACY_HTTP_CLIENT_OPTIONS } from '../constants';
 import type { BusinessResponseResult, ErrorContext } from './common';
 import type { AxiosInstance } from 'axios';
 import type { SseOptions, SseSubscription } from '../sse/types';
@@ -77,6 +78,8 @@ export interface RetryPolicy {
 }
 
 export type HttpClientOptions = {
+  [Key in (typeof LEGACY_HTTP_CLIENT_OPTIONS)[number]]?: never;
+} & {
   axiosConfig?: AxiosRequestConfig;
   credential?: Credential;
 

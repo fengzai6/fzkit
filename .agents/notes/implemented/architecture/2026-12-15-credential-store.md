@@ -14,6 +14,10 @@ Status: implemented
 
 `getCredential()` 既可能读取存储，也可能发起或等待续期。只有凭据层知道当前调用走了哪个分支，因此由它向 HTTP 传递本次续期失败的来源。HTTP 按请求调用一次 `onError`，不按共享的错误对象或错误文案推断来源。
 
+HTTP 和 SSE 按配置字段取值，不能因配置类使用 getter 而丢失凭据。动态请求头按 Axios 的规则去除字段名首尾空白并忽略大小写后过滤鉴权字段。鉴权拒绝优先于传输重试，即使没有可用凭据也不能把拒绝当作可重连的网络故障。
+
+业务重试通过每轮请求的私有标识关联原配置，允许适配器浅复制配置，但要求可枚举的字符串字段及其值保持一致，避免按副本的 GET 策略重发原始 POST。鉴权恢复还要求配置引用一致。共享续期失败时，各请求独立接收错误，保留取消标记、原型和标准错误属性；副本不具有自定义类的私有字段。
+
 ## Alternatives considered
 
 保留 HTTP 冷却机制有利于原客户端迁移，但无法等价表达基于快照身份的恢复。并列两种写回回调改动较小，却无法统一业务类型，清理时还需额外规定优先级。
@@ -24,4 +28,4 @@ Status: implemented
 
 ## Testing
 
-`yarn type-check`、`yarn test`（31 个文件、488 项）、`yarn build` 和 `yarn workspace fzkit check:package` 通过。交叉使用 ESM 和 CommonJS 的会话与 HTTP 入口，验证续期返回 503 时每条等待请求只收到一次 `refresh`，不发送业务请求、不触发业务重试。`examples/session-browser` 的 `npm test` 通过 3 个场景，覆盖服务隔离、原生 WebSocket 与 HTTP 合并刷新、报表订阅和 HttpOnly Cookie。Socket.IO 未做真实客户端验证。
+`yarn type-check`、`yarn test`（31 个文件、501 项）、`yarn build` 和 `yarn workspace fzkit check:package` 通过。交叉使用 ESM 和 CommonJS 的会话与 HTTP 入口，验证续期返回 503 时每条等待请求只收到一次 `refresh`，不发送业务请求、不触发业务重试。通过本地 HTTP 服务验证浅复制配置的 fetch 适配器收到 503 后保留显式身份重试，静态鉴权的 SSE POST 收到指定的 511 后只发送一次。`examples/session-browser` 的 `npm test` 通过 3 个场景，覆盖服务隔离、原生 WebSocket 与 HTTP 合并刷新、报表订阅和 HttpOnly Cookie。Socket.IO 未做真实客户端验证。

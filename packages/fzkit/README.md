@@ -116,6 +116,8 @@ async function onAuthRequired() {
 
 旧版 HTTP 配置不能混用，运行时遇到已移除的配置会报错。没有自动续期需求时可直接使用 `createHttpClient({ axiosConfig })`，通过默认或请求级 headers 提供静态鉴权。不要为静态 token 构造一个总是返回 `null` 的续期函数。
 
+旧版 HTTP 的 `getAccessToken` 把 `expiresAt: 0` 视为未提供过期时间。`createCredential` 把 `0` 当作毫秒时间戳，表示已经过期。如果业务用 `0` 表示未知，请在 `resolve` 中转换，例如 `expiresAt: value.expiresAt === 0 ? undefined : value.expiresAt`。省略过期时间时，库仍会尝试读取 JWT 的 `exp`。
+
 ## HTTP 与 Axios
 
 `createHttpClient` 从 `fzkit` 或 `fzkit/http-client` 导入。返回 Axios 实例和 `http.sse()`；已有 Axios 实例也可以直接挂载凭据：
@@ -213,6 +215,8 @@ const http = createHttpClient({
 
 使用 `createCredential` 时，请求发送前等待续期失败和收到 401 后恢复失败，都会以 `context.type === 'refresh'` 通知 `onError`。多条请求共享一次失败的续期时，每条请求各通知一次。首次读取 `store.read()` 失败和业务请求本身失败则归为 `'request'`。
 
+共享续期失败时，HTTP 为每条请求单独复制错误，保留取消标记、原型和标准错误属性。JavaScript 类的 `#` 私有字段无法复制；如需在 `onError` 中读取业务错误码，请使用公开数据属性，不要依赖访问私有字段的方法。
+
 ```ts
 const http = createHttpClient({
   axiosConfig: { baseURL: '/api' },
@@ -309,6 +313,7 @@ sub.close(); // 手动关闭：onClose 收到 'manual'，只触发一次
 - `body` 走 fetch 原生语义（字符串 / Blob 等，不经过 axios 转换链）；对象用 `json` 快捷选项自动序列化，显式 `body` 与 `content-type` 优先。
 - 订阅对象提供 `state`，可用于连接状态指示；在 `onRetry` 回调内调用 `close()` 可中止本次重连。
 - 每次建连从凭据实例获取快照，`http.sse()` 重新调用 `headersProvider`。仅 GET 可在建连鉴权失败时恢复一次；建流成功后复位。绑定凭据的 POST 默认不开启传输重连。
+- 鉴权拒绝优先于传输重连。即使 `unauthorizedStatusCode` 设为 429 或某个 5xx，无法恢复鉴权时也会通知订阅并关闭，不会自动重发 POST。
 - 默认在网络异常、EOF、429、5xx 后指数退避重连（1s ~ 30s）；`reconnect: false` 关闭传输重连，`maxRetries` 限制重试次数，`retryDelay` 可完全定制延迟（抛错视为终态失败）。
 - 服务端 `retry:` 提示约束 EOF 与空闲超时后的重连时机（缺失时退回指数退避）；网络错误类重连不受提示抬升延迟。
 - `connectTimeoutMs` 限制"发起请求到收到响应头"的时长，`idleTimeoutMs` 限制 open 后无字节到达的时长；两者超时都按可恢复错误触发重连。

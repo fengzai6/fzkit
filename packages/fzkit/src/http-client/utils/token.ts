@@ -54,9 +54,9 @@ export const sanitizeProviderHeaders = (
     return undefined;
   }
 
-  const blocked = accessTokenHeaderName.toLowerCase();
+  const blocked = accessTokenHeaderName.trim().toLowerCase();
   return Object.fromEntries(
-    Object.entries(headers).filter(([key]) => key.toLowerCase() !== blocked)
+    Object.entries(headers).filter(([key]) => key.trim().toLowerCase() !== blocked)
   );
 };
 

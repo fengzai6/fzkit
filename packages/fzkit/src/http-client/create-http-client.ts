@@ -15,14 +15,23 @@ import { cloneError, invokeOnError, normalizeError } from './utils/error';
 import { resolveRetryPolicy, shouldSkipRefresh, shouldSkipRefreshUrl } from './utils/refresh';
 import { formatAccessToken, resolveAuthFingerprint, sanitizeProviderHeaders } from './utils/token';
 
-type Request = InternalAxiosRequestConfig & InternalAxiosRequestState;
-
 class RefreshFailure {
   constructor(readonly cause: unknown) {}
 }
 
 function throwRefreshFailure(error: unknown): never {
   throw new RefreshFailure(error);
+}
+
+function isShallowCopy(original: InternalAxiosRequestConfig, copy: InternalAxiosRequestConfig) {
+  const keys = Object.keys(original);
+  return (
+    keys.length === Object.keys(copy).length &&
+    keys.every(
+      (key) =>
+        Object.hasOwn(copy, key) && Object.is(Reflect.get(original, key), Reflect.get(copy, key))
+    )
+  );
 }
 
 export const createHttpClient = (options: HttpClientOptions = {}): HttpClientInstance => {
@@ -41,7 +50,20 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     ...settings.axiosConfig,
   }) as unknown as HttpClientInstance;
   const replay = instance.request.bind(instance);
-  const prepared = new WeakMap<InternalAxiosRequestConfig, CredentialSnapshot | undefined>();
+  const REQUEST_ID = Symbol();
+  type Request = InternalAxiosRequestConfig & InternalAxiosRequestState & { [REQUEST_ID]?: object };
+  const prepared = new WeakMap<object, { config: Request; snapshot?: CredentialSnapshot }>();
+
+  const takePrepared = (config: Request) => {
+    const id = config[REQUEST_ID];
+    if (!id) return;
+    const request = prepared.get(id);
+    prepared.delete(id);
+    if (!request || request.config === config) return request;
+    if (isShallowCopy(request.config, config)) {
+      return { config: request.config, snapshot: undefined };
+    }
+  };
 
   instance.defaults.adapter = createDedupeAdapter({
     underlyingAdapter: instance.defaults.adapter,
@@ -109,7 +131,8 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     config.__dedupeAuthFingerprint = credential
       ? `${snapshot?.version ?? 'explicit'}:${fingerprint}`
       : fingerprint;
-    prepared.set(config, snapshot);
+    config[REQUEST_ID] = {};
+    prepared.set(config[REQUEST_ID], { config, snapshot });
     return config;
   });
 
@@ -122,10 +145,8 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     return replay(config);
   };
 
-  const rejectedSnapshot = (config: Request) =>
-    !config.__authRetried && canReplay(config) && !shouldSkipRefresh(skipRefreshUrls, config)
-      ? prepared.get(config)
-      : undefined;
+  const canRecover = (config: Request) =>
+    !config.__authRetried && canReplay(config) && !shouldSkipRefresh(skipRefreshUrls, config);
 
   const recover = async (config: Request, snapshot: CredentialSnapshot) => {
     if (isCanceled(config)) return reject(createCanceledError(config), 'request');
@@ -141,12 +162,13 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
 
   instance.interceptors.response.use(
     async (response) => {
-      const snapshot = rejectedSnapshot(response.config);
+      const request = takePrepared(response.config);
       if (
-        snapshot &&
+        request?.snapshot &&
+        canRecover(request.config) &&
         (response.status === unauthorizedStatusCode || settings.shouldRefreshByResponse(response))
       ) {
-        return recover(response.config, snapshot);
+        return recover(request.config, request.snapshot);
       }
       if (settings.onBusinessResponse) {
         try {
@@ -171,13 +193,16 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     },
     async (error: unknown) => {
       if (error instanceof RefreshFailure) return reject(cloneError(error.cause), 'refresh');
-      if (!axios.isAxiosError(error) || !error.config || !prepared.has(error.config)) {
+      if (!axios.isAxiosError(error) || !error.config) {
         return reject(error, 'request');
       }
-      const config: Request = error.config;
+      const request = takePrepared(error.config);
+      if (!request) return reject(error, 'request');
+      const { config, snapshot } = request;
       if (error.response?.status === unauthorizedStatusCode) {
-        const snapshot = rejectedSnapshot(config);
-        return snapshot ? recover(config, snapshot) : reject(error, 'request');
+        return snapshot && canRecover(config)
+          ? recover(config, snapshot)
+          : reject(error, 'request');
       }
       if (retry) {
         const count = config.__retryCount ?? 0;

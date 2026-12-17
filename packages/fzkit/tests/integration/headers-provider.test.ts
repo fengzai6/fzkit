@@ -12,6 +12,20 @@ import {
 
 describe('createHttpClient / headersProvider', () => {
   describe('headersProvider', () => {
+    it.each([
+      ['Authorization', 'Bearer partner'],
+      ['Authorization', ''],
+      ['X-Token', 'partner'],
+    ])('忽略带空白的动态鉴权头，保留显式 %s=%s', async (name, value) => {
+      const http = createHttpClient({
+        accessTokenHeaderName: name,
+        headersProvider: () => ({ [` ${name.toLowerCase()} `]: 'provider' }),
+      });
+      queueCustomHandler(async (config) => ({ data: getHeader(config.headers, name) }));
+      const result = await http.get('/partner', { headers: { [name]: value } });
+      expect(result.data).toBe(value);
+    });
+
     it('同步 headersProvider 注入的 headers 会合并到请求中', async () => {
       const tokenStore = createTokenStore('test-token', 'test-refresh');
 

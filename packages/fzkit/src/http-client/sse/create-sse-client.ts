@@ -314,10 +314,9 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           return;
         }
 
-        const unauthorized = isUnauthorized(response.status);
-        if (credential && unauthorized) {
+        if (isUnauthorized(response.status)) {
           discardBody(response);
-          if (snapshot && !attempt.skipRefresh && !recovered && method === 'GET') {
+          if (credential && snapshot && !attempt.skipRefresh && !recovered && method === 'GET') {
             recovered = true;
             try {
               return void connect(await credential.recover(snapshot));

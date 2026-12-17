@@ -14,6 +14,58 @@ import {
 
 describe('createHttpClient / retry', () => {
   describe('retryPolicy', () => {
+    it.each([{ method: 'get' }, { data: undefined }, { url: '/other' }])(
+      '复制配置改写 %j 后不按错误配置重发原请求',
+      async (changes) => {
+        let attempts = 0;
+        const shouldRetry = vi.fn(() => true);
+        const http = createHttpClient({
+          axiosConfig: {
+            adapter: async (request) => {
+              attempts++;
+              const config = { ...request, ...changes };
+              throw new axios.AxiosError('unavailable', 'ERR_BAD_RESPONSE', config, null, {
+                config,
+                status: 503,
+                statusText: 'Unavailable',
+                headers: {},
+                data: null,
+              });
+            },
+          },
+          retryPolicy: { maxRetries: 1, shouldRetry, retryDelay: () => 0 },
+        });
+        await expect(http.post('/orders', 'body')).rejects.toMatchObject({
+          response: { status: 503 },
+        });
+        expect(attempts).toBe(1);
+        expect(shouldRetry).not.toHaveBeenCalled();
+      }
+    );
+
+    it('业务适配器复制配置后，503 仍按策略重试', async () => {
+      let attempts = 0;
+      const http = createHttpClient({
+        axiosConfig: {
+          adapter: async (request) => {
+            const config = { ...request };
+            attempts++;
+            const response = { config, headers: {}, statusText: '', data: 'ok', status: 200 };
+            if (attempts === 1) {
+              throw new axios.AxiosError('unavailable', 'ERR_BAD_RESPONSE', config, null, {
+                ...response,
+                status: 503,
+              });
+            }
+            return response;
+          },
+        },
+        retryPolicy: { maxRetries: 1, retryDelay: () => 0 },
+      });
+      await expect(http.get('/orders')).resolves.toMatchObject({ data: 'ok' });
+      expect(attempts).toBe(2);
+    });
+
     it('5xx 错误时会重试指定次数', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },

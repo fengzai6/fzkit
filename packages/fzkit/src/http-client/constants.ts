@@ -28,3 +28,16 @@ export const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
 
 /** maxRetries 硬上限（不含首次请求），防止配置成请求风暴 */
 export const DEFAULT_MAX_RETRIES_CAP = 10;
+
+export const LEGACY_HTTP_CLIENT_OPTIONS = [
+  'getAccessToken',
+  'refreshAccessToken',
+  'refreshManager',
+  'refreshScopeKey',
+  'refreshCooldownMs',
+  'onAuthFailure',
+  'refreshBufferMs',
+  'refreshFailureCodes',
+  'isRefreshFailure',
+  'errorMessages',
+] as const;

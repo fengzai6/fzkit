@@ -1,30 +1,26 @@
-import { DEFAULT_AUTH_HEADER, DEFAULT_UNAUTHORIZED_STATUS_CODE } from './constants';
+import {
+  DEFAULT_AUTH_HEADER,
+  DEFAULT_UNAUTHORIZED_STATUS_CODE,
+  LEGACY_HTTP_CLIENT_OPTIONS,
+} from './constants';
 import type { HttpClientOptions } from './types/http-client-options';
-import { omitUndefinedOptions } from './utils/common';
-
-const removedOptions = [
-  'getAccessToken',
-  'refreshAccessToken',
-  'refreshManager',
-  'refreshScopeKey',
-  'refreshCooldownMs',
-  'onAuthFailure',
-  'refreshBufferMs',
-  'refreshFailureCodes',
-  'isRefreshFailure',
-  'errorMessages',
-];
 
 export const resolveHttpClientOptions = (options: HttpClientOptions) => {
-  const legacy = removedOptions.find((key) => Reflect.get(options, key) !== undefined);
+  const legacy = LEGACY_HTTP_CLIENT_OPTIONS.find((key) => options[key] !== undefined);
   if (legacy) throw new TypeError(`Removed legacy option ${legacy}; use credential instead`);
 
   return {
-    accessTokenHeaderName: DEFAULT_AUTH_HEADER.name,
-    accessTokenPrefix: DEFAULT_AUTH_HEADER.prefix,
-    unauthorizedStatusCode: DEFAULT_UNAUTHORIZED_STATUS_CODE,
-    skipRefreshUrls: [],
-    shouldRefreshByResponse: () => false,
-    ...omitUndefinedOptions(options),
+    axiosConfig: options.axiosConfig,
+    credential: options.credential,
+    accessTokenHeaderName: options.accessTokenHeaderName ?? DEFAULT_AUTH_HEADER.name,
+    accessTokenPrefix: options.accessTokenPrefix ?? DEFAULT_AUTH_HEADER.prefix,
+    retryPolicy: options.retryPolicy,
+    dedupePolicy: options.dedupePolicy,
+    headersProvider: options.headersProvider,
+    unauthorizedStatusCode: options.unauthorizedStatusCode ?? DEFAULT_UNAUTHORIZED_STATUS_CODE,
+    skipRefreshUrls: options.skipRefreshUrls ?? [],
+    shouldRefreshByResponse: options.shouldRefreshByResponse ?? (() => false),
+    onBusinessResponse: options.onBusinessResponse,
+    onError: options.onError,
   };
 };

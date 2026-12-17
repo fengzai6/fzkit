@@ -68,6 +68,12 @@ void shared;
 void detach;
 void stream;
 
+const legacy = { axiosConfig: {}, getAccessToken: () => 'old' };
+const mixed = { credential, ...legacy };
+type MustReject<Options> = Options extends HttpClientOptions ? never : true;
+true satisfies MustReject<typeof legacy>;
+true satisfies MustReject<typeof mixed>;
+
 // @ts-expect-error 自定义业务对象必须提供 resolve
 createCredential({ store, refresh: read });
 // @ts-expect-error 刷新结果必须与完整业务对象一致

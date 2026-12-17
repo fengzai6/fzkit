@@ -17,6 +17,8 @@
 ### Fixed
 
 - `createHttpClient` 在发送前等待凭据续期失败时，按请求调用一次 `onError`，来源为 `refresh`，与 401 后恢复失败一致。初次读取存储失败仍归为 `request`。
+- `headersProvider` 不能通过字段名首尾空白覆盖请求的显式鉴权头。`http.sse()` 命中自定义鉴权失败状态时，不再按传输错误重发请求。
+- `createHttpClient` 支持配置类的凭据和策略 getter，兼容浅复制请求配置的 Axios 适配器。共享续期失败时保留取消标记、错误类型和 `cause`。
 
 ## [0.3.1] - 2026-12-15
 
