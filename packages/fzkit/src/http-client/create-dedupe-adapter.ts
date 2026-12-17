@@ -65,10 +65,16 @@ export const createDedupeAdapter = ({
   underlyingAdapter,
   dedupeManager,
   clientDedupeEnabled,
+  isolateReplay = false,
+  captureGuard,
+  onInvalidReplay,
 }: {
   underlyingAdapter: InternalAxiosRequestConfig['adapter'];
   dedupeManager: DedupeManager;
   clientDedupeEnabled: boolean;
+  isolateReplay?: boolean;
+  captureGuard?: (config: InternalAxiosRequestConfig) => () => boolean;
+  onInvalidReplay?: (config: InternalAxiosRequestConfig) => void;
 }): AxiosAdapter => {
   const dispatch = (config: InternalAxiosRequestConfig): Promise<AxiosResponse> =>
     Promise.resolve(resolveAdapter(underlyingAdapter, config)(config));
@@ -87,7 +93,9 @@ export const createDedupeAdapter = ({
       timeout: 0,
     } as InternalAxiosRequestConfig;
 
+    const replayGuard = captureGuard?.(sharedConfig);
     return {
+      replayGuard,
       promise: dispatch(sharedConfig),
       controller,
       refCount: 0,
@@ -129,6 +137,12 @@ export const createDedupeAdapter = ({
         settle(() => reject(error));
       };
 
+      const settleShared = (fork: () => void) => {
+        if (settled) return;
+        if (entry.replayGuard?.() === false) onInvalidReplay?.(config);
+        settle(fork);
+      };
+
       const cleanupCancel = subscribeCancel(config, () => {
         onConsumerLeave(createCanceledError(config));
       });
@@ -145,7 +159,7 @@ export const createDedupeAdapter = ({
             onConsumerLeave(createCanceledError(config));
             return;
           }
-          settle(() =>
+          settleShared(() =>
             resolve({
               ...response,
               data: cloneDeep(response.data),
@@ -172,7 +186,7 @@ export const createDedupeAdapter = ({
             return;
           }
 
-          settle(() => reject(forkError(error, config)));
+          settleShared(() => reject(forkError(error, config)));
         }
       );
     });
@@ -184,7 +198,12 @@ export const createDedupeAdapter = ({
       clientDedupeEnabled;
 
     // Axios 在进入底层 adapter 后才根据 auth 写入 Basic 头，不能按缺失的头合并。
-    if (method !== 'get' || !enabled || config.auth) {
+    if (
+      method !== 'get' ||
+      !enabled ||
+      config.auth ||
+      (isolateReplay && (config.data != null || config.responseType === 'stream'))
+    ) {
       return dispatch(config);
     }
 

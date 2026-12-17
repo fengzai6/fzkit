@@ -1,8 +1,10 @@
-import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
+import axios, { AxiosHeaders, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
 import type { Credential } from '../session';
+import { assertCredentialActive } from '../session/credential-read';
 import type { AuthReplayPolicy } from '../http-client/types/http-client-options';
 import { allowsAuthReplay, canReplay, captureReplayGuard } from '../http-client/utils/can-replay';
 import { resolveAdapter } from '../http-client/utils/resolve-adapter';
+import { createReplaySender } from '../http-client/utils/replay-query';
 
 export type { AuthReplayPolicy };
 
@@ -60,11 +62,12 @@ export function attachAxiosSession(
       checkCanceled(request);
       if (snapshot.token) request.headers.set('Authorization', `Bearer ${snapshot.token}`);
       if (!canReplay(request, authReplayPolicy)) return send(request);
-      const unchanged = captureReplayGuard(request, 'Authorization');
+      const unchanged = captureReplayGuard(request, 'Authorization', authReplayPolicy);
+      const dispatch = authReplayPolicy ? createReplaySender(send, request) : send;
       let response;
       let failure;
       try {
-        response = await send(request);
+        response = await dispatch(request);
         if (response.status !== 401) return response;
       } catch (error) {
         if (!axios.isAxiosError(error) || error.response?.status !== 401) throw error;
@@ -72,17 +75,19 @@ export function attachAxiosSession(
         failure = error;
       }
 
-      checkCanceled(request);
-      if (!unchanged() || !allowsAuthReplay(request, authReplayPolicy)) {
+      if (!unchanged() || !allowsAuthReplay(request, response, authReplayPolicy)) {
         if (failure) throw failure;
         return response;
       }
       checkCanceled(request);
       const next = await credential.recover(snapshot);
       checkCanceled(request);
+      assertCredentialActive(credential);
+      if (!unchanged()) throw new axios.CanceledError('Request changed during recovery', request);
+      request.headers = AxiosHeaders.from(request.headers);
       if (next.token) request.headers.set('Authorization', `Bearer ${next.token}`);
       else request.headers.delete('Authorization');
-      return send(request);
+      return dispatch(request);
     };
     return config;
   });

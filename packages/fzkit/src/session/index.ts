@@ -1,4 +1,8 @@
-import { readWithRefreshHandler, type RefreshFailureHandler } from './credential-read';
+import {
+  checkCredentialActive,
+  readWithRefreshHandler,
+  type RefreshFailureHandler,
+} from './credential-read';
 
 type Awaitable<T> = T | Promise<T>;
 
@@ -219,6 +223,7 @@ export const createCredential = <T = CredentialToken>(
     refresh,
     getCredential: Object.assign(() => getCredential(), {
       [readWithRefreshHandler]: getCredential,
+      [checkCredentialActive]: checkActive,
     }),
     async recover(rejected) {
       checkActive();

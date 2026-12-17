@@ -155,8 +155,25 @@ await http.post('/payment', payment);
 
 - `methods` 列表**替换**默认范围，不区分大小写；`[]` 禁用鉴权重放。显式列表与 `'all'` 均允许所选方法携带可重发的请求体。
 - `shouldReplay` 只在候选请求遇到鉴权拒绝时同步调用一次，只能缩小范围。配置后必须明确返回 `true` 才恢复。返回 `false` 不调用 `recover`，保留原响应或错误，工厂继续处理业务响应。抛错会停止恢复并向调用方传播，工厂的 `onError` 按 `request` 通知一次。
-- 按 Axios 转换后的请求体判断：字符串（含已序列化 JSON）、ArrayBuffer 及其视图、Blob/File 和标准 FormData 可以重发。一次性流、流式 multipart 和未知类型不重发。写请求重放复用已处理的请求体，不重复执行业务请求拦截器或 `transformRequest`。工厂仍会重新读取 `headersProvider`。
+- 按 Axios 转换后的请求体判断：字符串（含已序列化 JSON）、ArrayBuffer 及其视图、Blob/File 和标准 FormData 可以重发。一次性流、流式 multipart 和未知类型不重发。库不复制整个上传内容，**请求完成前不要修改表单、缓冲区或查询参数**。
+- 显式配置策略后，读写请求的鉴权重放都不重复执行业务请求拦截器和 `transformRequest`。两个入口会复用首次发送时 `paramsSerializer.serialize` 生成的查询串。若发现查询参数在响应返回前被改写，保留原结果；恢复期间发现变化则取消重放。未配置策略时，工厂的安全读请求仍经过原拦截器链。
+- URL 自带用户名或密码时，不使用主会话恢复。对于 `responseType: 'stream'`，决定恢复后会释放首次拒绝响应的流；策略否决时仍由调用方处理原响应流。
 - 挂载模式识别 401。工厂还支持下表的自定义鉴权状态、业务失效信号和跳过路径。鉴权拒绝不转交通用 `retryPolicy`。本策略不影响发送前续期、网络或 5xx 重试、SSE 和 WebSocket。
+
+**固定业务身份，单独更新追踪头。** 工厂重放时会再次调用 `headersProvider`。不要在其中根据当前页面状态生成租户标识或重新生成幂等键，否则同一笔操作可能落到其他租户或失去去重保障。把这些值固定在首次请求中，动态头不要覆盖同名字段：
+
+```ts
+const orders = createHttpClient({
+  credential: platform,
+  authReplayPolicy: { methods: ['POST'] },
+  headersProvider: () => ({ 'X-Trace-ID': crypto.randomUUID() }),
+});
+await orders.post('/orders', order, {
+  headers: { 'X-Tenant-ID': tenantId, 'Idempotency-Key': orderKey },
+});
+```
+
+示例假定服务端按租户和幂等键去重。退出或切换租户时仍应主动取消在途请求，不能依赖重放策略撤回已经发出的操作。
 
 ### 工厂配置
 
@@ -200,7 +217,7 @@ const http = createHttpClient({
 补充：
 
 - 鉴权失败（`unauthorizedStatusCode`）优先于通用 `retryPolicy`。通用重试独立生效，开启前需确认网络失败或 5xx 后重复发送的业务风险。
-- dedupe 仅对 GET 生效
+- dedupe 仅对 GET 生效。绑定凭据且显式配置 `authReplayPolicy` 时，带请求体或使用 `responseType: 'stream'` 的 GET 独立发送，避免混用请求体或共享只能消费一次的响应流。
 - 请求级可用 `{ dedupePolicy: { enabled: false } }` 覆盖客户端级开关
 - 请求级只能覆盖 `enabled`，不能改 `generateKey`
 - dedupe 在 adapter 层生效，覆盖 `http(url)` / `http.get` / `http.request` 等入口

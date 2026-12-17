@@ -1,19 +1,43 @@
-import { AxiosHeaders, type AxiosRequestConfig, type InternalAxiosRequestConfig } from 'axios';
+import {
+  AxiosHeaders,
+  type AxiosRequestConfig,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from 'axios';
 import type { AuthReplayPolicy } from '../types/http-client-options';
+import { createCanceledError, isCanceled } from './common';
+import { captureQuery } from './replay-query';
 
 const READ_METHODS = ['get', 'head', 'options'];
 
-export function captureReplayGuard(config: InternalAxiosRequestConfig, header: string) {
-  const { data, url, baseURL } = config;
+export function captureReplayGuard(
+  config: InternalAxiosRequestConfig,
+  header: string,
+  policy?: AuthReplayPolicy
+) {
+  const { data, url, baseURL, allowAbsoluteUrls, params, paramsSerializer } = config;
+  const queryUnchanged = policy && captureQuery(params);
   const method = config.method?.toLowerCase();
   const identity = config.headers.get(header);
-  return () =>
-    !config.auth &&
-    config.method?.toLowerCase() === method &&
-    config.url === url &&
-    config.baseURL === baseURL &&
-    config.data === data &&
-    AxiosHeaders.from(config.headers).get(header) === identity;
+  return () => {
+    try {
+      return (
+        !config.auth &&
+        config.method?.toLowerCase() === method &&
+        config.url === url &&
+        config.baseURL === baseURL &&
+        config.allowAbsoluteUrls === allowAbsoluteUrls &&
+        (!queryUnchanged ||
+          (config.params === params &&
+            config.paramsSerializer === paramsSerializer &&
+            queryUnchanged())) &&
+        config.data === data &&
+        AxiosHeaders.from(config.headers).get(header) === identity
+      );
+    } catch {
+      return false;
+    }
+  };
 }
 
 function reusableBody(data: unknown): boolean {
@@ -27,7 +51,7 @@ function reusableBody(data: unknown): boolean {
   );
 }
 
-export function isBodylessRead({ method, data }: AxiosRequestConfig) {
+function isBodylessRead({ method, data }: AxiosRequestConfig) {
   return data == null && READ_METHODS.includes(method?.toLowerCase() ?? '');
 }
 
@@ -43,6 +67,30 @@ export function canReplay(config: AxiosRequestConfig, policy?: AuthReplayPolicy)
   );
 }
 
-export function allowsAuthReplay(config: AxiosRequestConfig, policy?: AuthReplayPolicy) {
-  return policy?.shouldReplay === undefined || policy.shouldReplay(config) === true;
+function discardStream(data: unknown) {
+  if (!data || typeof data !== 'object') return;
+  try {
+    if ('getReader' in data && 'cancel' in data && typeof data.cancel === 'function') {
+      void Promise.resolve(data.cancel()).catch(() => {});
+    } else if ('pipe' in data && 'destroy' in data && typeof data.destroy === 'function') {
+      data.destroy();
+    }
+  } catch {}
+}
+
+export function allowsAuthReplay(
+  config: InternalAxiosRequestConfig,
+  response: AxiosResponse,
+  policy?: AuthReplayPolicy
+) {
+  let keepResponse = false;
+  try {
+    if (isCanceled(config)) throw createCanceledError(config);
+    const allowed = policy?.shouldReplay === undefined || policy.shouldReplay(config) === true;
+    if (isCanceled(config)) throw createCanceledError(config);
+    keepResponse = !allowed;
+    return allowed;
+  } finally {
+    if (!keepResponse && config.responseType === 'stream') discardStream(response.data);
+  }
 }

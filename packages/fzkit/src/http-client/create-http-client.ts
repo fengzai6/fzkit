@@ -1,11 +1,12 @@
 import axios, {
   Axios,
   AxiosHeaders,
+  type AxiosAdapter,
   type AxiosResponse,
   type InternalAxiosRequestConfig,
 } from 'axios';
 import type { CredentialSnapshot } from '../session';
-import { readCredential } from '../session/credential-read';
+import { assertCredentialActive, readCredential } from '../session/credential-read';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './constants';
 import { createDedupeAdapter } from './create-dedupe-adapter';
 import { DedupeManager } from './dedupe-manager';
@@ -14,17 +15,18 @@ import { createSseClient } from './sse/create-sse-client';
 import { createSseHeaders } from './sse/utils';
 import type { ErrorContext, InternalAxiosRequestState } from './types/common';
 import type { HttpClientInstance, HttpClientOptions } from './types/http-client-options';
-import {
-  allowsAuthReplay,
-  canReplay,
-  captureReplayGuard,
-  isBodylessRead,
-} from './utils/can-replay';
+import { allowsAuthReplay, canReplay, captureReplayGuard } from './utils/can-replay';
 import { cloneDeep, createCanceledError, isCanceled } from './utils/common';
 import { cloneError, invokeOnError, normalizeError } from './utils/error';
 import { resolveRetryPolicy, shouldSkipRefresh, shouldSkipRefreshUrl } from './utils/refresh';
 import { resolveAdapter } from './utils/resolve-adapter';
-import { formatAccessToken, resolveAuthFingerprint, sanitizeProviderHeaders } from './utils/token';
+import { createReplaySender } from './utils/replay-query';
+import {
+  formatAccessToken,
+  hasUrlIdentity,
+  resolveAuthFingerprint,
+  sanitizeProviderHeaders,
+} from './utils/token';
 
 class RefreshFailure {
   constructor(readonly cause: unknown) {}
@@ -62,10 +64,11 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     ...settings.axiosConfig,
   }) as unknown as HttpClientInstance;
   const replay = instance.request.bind(instance);
-  const writeReplay = new Axios();
+  const authReplay = new Axios();
   const REQUEST_ID = Symbol();
   type Request = InternalAxiosRequestConfig & InternalAxiosRequestState & { [REQUEST_ID]?: object };
-  type Prepared = { config: Request; snapshot?: CredentialSnapshot; unchanged?: () => boolean };
+  type Recovery = { snapshot: CredentialSnapshot; unchanged: () => boolean; resend: AxiosAdapter };
+  type Prepared = { config: Request; recovery?: Recovery };
   const prepared = new WeakMap<object, Prepared>();
 
   const takePrepared = (config: Request) => {
@@ -75,10 +78,10 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     prepared.delete(id);
     if (!request) return;
     if (request.config === config) {
-      return { config, snapshot: request.unchanged?.() ? request.snapshot : undefined };
+      return { config, recovery: request.recovery?.unchanged() ? request.recovery : undefined };
     }
     if (isShallowCopy(request.config, config)) {
-      return { config: request.config, snapshot: undefined };
+      return { config: request.config, recovery: undefined };
     }
   };
 
@@ -86,6 +89,15 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     underlyingAdapter: instance.defaults.adapter,
     dedupeManager: new DedupeManager(settings.dedupePolicy?.generateKey),
     clientDedupeEnabled: settings.dedupePolicy?.enabled === true,
+    isolateReplay: Boolean(credential && authReplayPolicy),
+    captureGuard: credential
+      ? (config) => captureReplayGuard(config, name, authReplayPolicy)
+      : undefined,
+    onInvalidReplay: (config: Request) => {
+      const id = config[REQUEST_ID];
+      const entry = id && prepared.get(id);
+      if (entry) entry.recovery = undefined;
+    },
   });
 
   const reject = async (error: unknown, type: ErrorContext['type']) => {
@@ -136,7 +148,8 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     const updated = config.__credentialReplay;
     delete config.__credentialReplay;
     let snapshot: CredentialSnapshot | undefined;
-    if (credential && !config.auth && headers.get(name) == null) {
+    if (credential && !config.auth && headers.get(name) == null && !hasUrlIdentity(config)) {
+      if (updated) assertCredentialActive(credential);
       snapshot = updated ?? (await readCredential(credential, throwRefreshFailure));
       if (snapshot.token) {
         headers.set(name, formatAccessToken(prefix, snapshot.token));
@@ -149,54 +162,73 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
       ? `${snapshot?.version ?? 'explicit'}:${fingerprint}`
       : fingerprint;
     config[REQUEST_ID] = {};
-    const entry: Prepared = { config, snapshot };
+    const entry: Prepared = { config };
     prepared.set(config[REQUEST_ID], entry);
-    if (snapshot && !config.__authRetried) {
+    if (snapshot && credential && !config.__authRetried) {
+      const used = snapshot;
       const identity = headers.get(name);
       const original = config.adapter ?? axios.defaults.adapter;
       config.adapter = (request) => {
         request.adapter = original;
-        if (!request.auth && request.headers.get(name) === identity) {
-          entry.unchanged = captureReplayGuard(request, name);
+        const adapter = resolveAdapter(original, request);
+        if (
+          request.auth ||
+          request.headers.get(name) !== identity ||
+          hasUrlIdentity(request) ||
+          !canReplay(request, authReplayPolicy)
+        ) {
+          return adapter(request);
         }
-        return resolveAdapter(original, request)(request);
+        const unchanged = captureReplayGuard(request, name, authReplayPolicy);
+        const send = authReplayPolicy ? createReplaySender(adapter, request) : adapter;
+        entry.recovery = {
+          snapshot: used,
+          unchanged,
+          resend(next) {
+            next.adapter = original;
+            assertCredentialActive(credential);
+            if (!unchanged()) throw createCanceledError(next);
+            return send(next);
+          },
+        };
+        return send(request);
       };
     }
     return config;
   };
 
-  const replayRequest = (config: Request) => {
+  const replayRequest = (config: Request, resend?: AxiosAdapter) => {
+    if (resend) config = { ...config, headers: new AxiosHeaders(config.headers), adapter: resend };
     if (config.__tokenInjected) {
       config.headers = AxiosHeaders.from(config.headers);
       config.headers.delete(name);
       delete config.__tokenInjected;
     }
-    if (config.__authRetried && !isBodylessRead(config)) {
-      return writeReplay.request({ ...config, transformRequest: [] });
+    if (config.__authRetried && authReplayPolicy) {
+      return authReplay.request({ ...config, transformRequest: [] });
     }
     return replay(config);
   };
 
   const canRecover = (config: Request) =>
-    !config.__authRetried &&
-    !shouldSkipRefresh(skipRefreshUrls, config) &&
-    canReplay(config, authReplayPolicy);
+    !config.__authRetried && !shouldSkipRefresh(skipRefreshUrls, config);
 
-  const recover = async (config: Request, snapshot: CredentialSnapshot) => {
+  const recover = async (config: Request, recovery: Recovery) => {
     if (isCanceled(config)) return reject(createCanceledError(config), 'request');
     try {
-      config.__credentialReplay = await credential!.recover(snapshot);
+      config.__credentialReplay = await credential!.recover(recovery.snapshot);
     } catch (error) {
       return reject(cloneError(error), 'refresh');
     }
-    if (isCanceled(config)) return reject(createCanceledError(config), 'request');
+    if (isCanceled(config) || !recovery.unchanged())
+      return reject(createCanceledError(config), 'request');
     config.__authRetried = true;
-    return replayRequest(config);
+    return replayRequest(config, authReplayPolicy ? recovery.resend : undefined);
   };
 
-  const tryRecover = (config: Request, snapshot: CredentialSnapshot) => {
+  const tryRecover = (config: Request, recovery: Recovery, response: AxiosResponse) => {
     try {
-      if (allowsAuthReplay(config, authReplayPolicy)) return recover(config, snapshot);
+      if (allowsAuthReplay(config, response, authReplayPolicy)) return recover(config, recovery);
     } catch (error) {
       return reject(error, 'request');
     }
@@ -205,11 +237,11 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
   const handleResponse = async (response: AxiosResponse) => {
     const request = takePrepared(response.config);
     if (
-      request?.snapshot &&
+      request?.recovery &&
       canRecover(request.config) &&
       (response.status === unauthorizedStatusCode || settings.shouldRefreshByResponse(response))
     ) {
-      const recovery = tryRecover(request.config, request.snapshot);
+      const recovery = tryRecover(request.config, request.recovery, response);
       if (recovery) return recovery;
     }
     if (settings.onBusinessResponse) {
@@ -241,11 +273,11 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     }
     const request = takePrepared(error.config);
     if (!request) return reject(error, 'request');
-    const { config, snapshot } = request;
+    const { config, recovery } = request;
     if (error.response?.status === unauthorizedStatusCode) {
-      if (snapshot && canRecover(config)) {
-        const recovery = tryRecover(config, snapshot);
-        if (recovery) return recovery;
+      if (recovery && canRecover(config)) {
+        const result = tryRecover(config, recovery, error.response);
+        if (result) return result;
       }
       return reject(error, 'request');
     }
@@ -269,7 +301,7 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
 
   instance.interceptors.request.use(prepareRequest);
   instance.interceptors.response.use(handleResponse, handleError);
-  writeReplay.interceptors.request.use(prepareRequest);
-  writeReplay.interceptors.response.use(handleResponse, handleError);
+  authReplay.interceptors.request.use(prepareRequest);
+  authReplay.interceptors.response.use(handleResponse, handleError);
   return instance;
 };

@@ -126,7 +126,6 @@ export type HttpClientOptions = {
    *
    * 典型场景：
    * - 请求追踪：`{ 'x-trace-id': crypto.randomUUID() }`
-   * - 业务标识：从 store 读取 `{ 'x-tenant-id': tenantId }`
    *
    * 注意：
    * - 不得提供 `accessTokenHeaderName`（大小写不敏感）；若返回同名 header 会被静默忽略
