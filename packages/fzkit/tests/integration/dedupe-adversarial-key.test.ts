@@ -14,16 +14,8 @@ import { getHeader, queueCustomHandler, wait } from '../test-utils/http-test-ser
  * - 请求级只能覆盖 enabled，不能改 generateKey
  */
 describe('createHttpClient / dedupe adversarial key', () => {
-  const createDedupeHttp = (
-    options?: Partial<
-      Omit<
-        Parameters<typeof createHttpClient>[0],
-        'credential' | 'refreshCooldownMs' | 'refreshManager' | 'refreshScopeKey'
-      >
-    >
-  ) =>
+  const createDedupeHttp = (options?: Parameters<typeof createHttpClient>[0]) =>
     createHttpClient({
-      getAccessToken: async () => '',
       ...options,
       axiosConfig: {
         baseURL: '/api',
@@ -544,7 +536,6 @@ describe('createHttpClient / dedupe adversarial key', () => {
       let requestCount = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
       });
 
       queueCustomHandler(async (config) => {
@@ -566,7 +557,6 @@ describe('createHttpClient / dedupe adversarial key', () => {
       let requestCount = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
       });
 
       queueCustomHandler(async (config) => {

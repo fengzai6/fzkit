@@ -1,3 +1,4 @@
+import { createCredential } from '../../src/session';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
@@ -13,10 +14,61 @@ import {
 
 describe('createHttpClient / retry', () => {
   describe('retryPolicy', () => {
+    it.each([{ method: 'get' }, { data: undefined }, { url: '/other' }])(
+      '复制配置改写 %j 后不按错误配置重发原请求',
+      async (changes) => {
+        let attempts = 0;
+        const shouldRetry = vi.fn(() => true);
+        const http = createHttpClient({
+          axiosConfig: {
+            adapter: async (request) => {
+              attempts++;
+              const config = { ...request, ...changes };
+              throw new axios.AxiosError('unavailable', 'ERR_BAD_RESPONSE', config, null, {
+                config,
+                status: 503,
+                statusText: 'Unavailable',
+                headers: {},
+                data: null,
+              });
+            },
+          },
+          retryPolicy: { maxRetries: 1, shouldRetry, retryDelay: () => 0 },
+        });
+        await expect(http.post('/orders', 'body')).rejects.toMatchObject({
+          response: { status: 503 },
+        });
+        expect(attempts).toBe(1);
+        expect(shouldRetry).not.toHaveBeenCalled();
+      }
+    );
+
+    it('业务适配器复制配置后，503 仍按策略重试', async () => {
+      let attempts = 0;
+      const http = createHttpClient({
+        axiosConfig: {
+          adapter: async (request) => {
+            const config = { ...request };
+            attempts++;
+            const response = { config, headers: {}, statusText: '', data: 'ok', status: 200 };
+            if (attempts === 1) {
+              throw new axios.AxiosError('unavailable', 'ERR_BAD_RESPONSE', config, null, {
+                ...response,
+                status: 503,
+              });
+            }
+            return response;
+          },
+        },
+        retryPolicy: { maxRetries: 1, retryDelay: () => 0 },
+      });
+      await expect(http.get('/orders')).resolves.toMatchObject({ data: 'ok' });
+      expect(attempts).toBe(2);
+    });
+
     it('5xx 错误时会重试指定次数', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 2,
           retryDelay: () => 0, // 测试时不延迟
@@ -36,7 +88,6 @@ describe('createHttpClient / retry', () => {
     it('超过最大重试次数后会抛出错误', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 1,
           retryDelay: () => 0,
@@ -55,7 +106,6 @@ describe('createHttpClient / retry', () => {
     it('4xx 错误（非 401）不会重试', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 2,
           retryDelay: () => 0,
@@ -72,7 +122,6 @@ describe('createHttpClient / retry', () => {
     it('未配置 retryPolicy 时不会重试', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
       });
 
       queueAxiosError({ status: 500, data: { message: 'server error' } });
@@ -87,7 +136,6 @@ describe('createHttpClient / retry', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 3,
           shouldRetry,
@@ -109,7 +157,6 @@ describe('createHttpClient / retry', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 1,
         },
@@ -159,8 +206,7 @@ describe('createHttpClient / retry', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
         retryPolicy: {
           maxRetries: 1,
           retryDelay: () => 0,
@@ -220,7 +266,7 @@ describe('createHttpClient / retry', () => {
       const authorizations: string[] = [];
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken,
+        credential: createCredential({ store: { read: getAccessToken }, refresh: () => null }),
         retryPolicy: {
           maxRetries: 1,
           retryDelay: () => 0,
@@ -244,14 +290,13 @@ describe('createHttpClient / retry', () => {
       expect(getAccessToken).not.toHaveBeenCalled();
     });
 
-    it('5xx 重试后主会话 401：忽略 headersProvider 鉴权 header，仍可 store 直重试', async () => {
-      let storeToken = 'store-token';
-      const refreshAccessToken = vi.fn(async () => 'new-token');
+    it('5xx 重试后收到旧快照的 401：忽略 provider 鉴权头，复用新快照', async () => {
+      const refresh = vi.fn(async () => 'store-token-v2');
+      const credential = createCredential({ store: { read: () => 'store-token' }, refresh });
       const authorizations: string[] = [];
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => storeToken,
-        refreshAccessToken,
+        credential,
         headersProvider: async () => ({
           Authorization: 'Bearer provider-token',
           'x-trace-id': 'trace-retry',
@@ -268,7 +313,7 @@ describe('createHttpClient / retry', () => {
       });
       queueCustomHandler(async (config) => {
         authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
-        storeToken = 'store-token-v2';
+        await credential.refresh();
         throw { status: 401 };
       });
       queueCustomHandler(async (config) => {
@@ -279,7 +324,7 @@ describe('createHttpClient / retry', () => {
       await expect(http.get('/profile')).resolves.toMatchObject({
         data: { ok: true },
       });
-      expect(refreshAccessToken).not.toHaveBeenCalled();
+      expect(refresh).toHaveBeenCalledOnce();
       expect(authorizations).toEqual([
         'Bearer store-token',
         'Bearer store-token',
@@ -292,8 +337,10 @@ describe('createHttpClient / retry', () => {
       const authorizations: string[] = [];
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'store-token',
-        refreshAccessToken,
+        credential: createCredential({
+          store: { read: async () => 'store-token' },
+          refresh: refreshAccessToken,
+        }),
         headersProvider: async () => ({
           Authorization: 'Bearer provider-token',
         }),
@@ -331,7 +378,6 @@ describe('createHttpClient / retry', () => {
       let attempt = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 2,
           retryDelay: () => 0,
@@ -360,8 +406,7 @@ describe('createHttpClient / retry', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
         retryPolicy: {
           maxRetries: 2,
           shouldRetry,
@@ -395,7 +440,6 @@ describe('createHttpClient / retry', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 1,
           shouldRetry,

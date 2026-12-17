@@ -35,47 +35,40 @@ export const normalizeError = (error: unknown): Error => {
  * 分叉错误实例，避免共享 Promise rejection 让多个消费者拿到同一引用。
  */
 export const cloneError = (error: unknown): unknown => {
-  if (axios.isAxiosError(error)) {
-    return new AxiosError(
-      error.message,
-      error.code,
-      error.config,
-      error.request,
-      error.response
-        ? {
-            ...error.response,
-            data: cloneDeep(error.response.data),
-          }
-        : undefined
-    );
+  const isAxios = axios.isAxiosError(error);
+  let forked: Error;
+  if (typeof DOMException !== 'undefined' && error instanceof DOMException) {
+    forked = new DOMException(error.message, error.name);
+  } else if (isAxios) {
+    forked = new AxiosError(error.message, error.code, error.config, error.request, error.response);
+  } else if (error instanceof Error) {
+    forked = new Error();
+  } else {
+    return error;
   }
 
-  if (error instanceof Error) {
-    const forked = new Error(error.message);
-    forked.name = error.name;
-    forked.stack = error.stack;
-    if ('cause' in error) {
-      (forked as Error & { cause?: unknown }).cause = (error as Error & { cause?: unknown }).cause;
-    }
-
-    // 保留 onError 替换错误上的自定义字段（如 code/meta）
-    for (const key of Object.keys(error)) {
-      if (key === 'name' || key === 'message' || key === 'stack' || key === 'cause') {
-        continue;
-      }
-      try {
-        (forked as Error & Record<string, unknown>)[key] = (
-          error as Error & Record<string, unknown>
-        )[key];
-      } catch {
-        // ignore non-writable properties
-      }
-    }
-
-    return forked;
+  if (error instanceof Error) Object.setPrototypeOf(forked, Object.getPrototypeOf(error));
+  const properties: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(error);
+  for (const key of ['name', 'message', 'cause', 'stack'] as const) {
+    const descriptor = properties[key];
+    if (!(key in error) || (descriptor && 'value' in descriptor)) continue;
+    properties[key] = {
+      value: error[key],
+      enumerable: descriptor?.enumerable ?? false,
+      writable: true,
+      configurable: true,
+    };
+  }
+  if (isAxios && error.response) {
+    properties.response = {
+      value: { ...error.response, data: cloneDeep(error.response.data) },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    };
   }
 
-  return error;
+  return Object.defineProperties(forked, properties);
 };
 
 /**

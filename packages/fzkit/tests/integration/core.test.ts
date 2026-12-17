@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { createCredential } from '../../src/session';
 import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
 import {
@@ -22,7 +22,7 @@ describe('createHttpClient / core', () => {
           'X-App': 'web',
         },
       },
-      getAccessToken: tokenStore.getAccessToken,
+      credential: createCredential({ store: tokenStore, refresh: () => null }),
     });
 
     expect(http.defaults.baseURL).toBe('/api');
@@ -38,8 +38,10 @@ describe('createHttpClient / core', () => {
       axiosConfig: {
         baseURL: '/api',
       },
-      getAccessToken: tokenStore.getAccessToken,
-      refreshAccessToken: createRefreshAccessToken(tokenStore),
+      credential: createCredential({
+        store: tokenStore,
+        refresh: createRefreshAccessToken(tokenStore),
+      }),
     });
 
     let receivedAuthorization = '';
@@ -56,7 +58,7 @@ describe('createHttpClient / core', () => {
     });
 
     expect(receivedAuthorization).toBe('Bearer explicit-token');
-    expect(tokenStore.getAccessToken).not.toHaveBeenCalled();
+    expect(tokenStore.read).not.toHaveBeenCalled();
   });
 
   it('显式传入空 Authorization 不会被 token 注入覆盖', async () => {
@@ -66,7 +68,7 @@ describe('createHttpClient / core', () => {
       axiosConfig: {
         baseURL: '/api',
       },
-      getAccessToken: tokenStore.getAccessToken,
+      credential: createCredential({ store: tokenStore, refresh: () => null }),
     });
 
     let receivedAuthorization: unknown = 'unset';
@@ -83,7 +85,7 @@ describe('createHttpClient / core', () => {
     });
 
     expect(receivedAuthorization).toBe('');
-    expect(tokenStore.getAccessToken).not.toHaveBeenCalled();
+    expect(tokenStore.read).not.toHaveBeenCalled();
   });
 
   it('getAccessToken 为空时不会注入鉴权 header', async () => {
@@ -93,7 +95,7 @@ describe('createHttpClient / core', () => {
       axiosConfig: {
         baseURL: '/api',
       },
-      getAccessToken,
+      credential: createCredential({ store: { read: getAccessToken }, refresh: () => null }),
     });
 
     let receivedAuthorization: unknown;
@@ -118,7 +120,7 @@ describe('createHttpClient / core', () => {
       axiosConfig: {
         baseURL: '/api',
       },
-      getAccessToken,
+      credential: createCredential({ store: { read: getAccessToken }, refresh: () => null }),
     });
 
     let receivedAuthorization: unknown;
@@ -143,8 +145,10 @@ describe('createHttpClient / core', () => {
       axiosConfig: {
         baseURL: '/api',
       },
-      getAccessToken: tokenStore.getAccessToken,
-      refreshAccessToken: createRefreshAccessToken(tokenStore),
+      credential: createCredential({
+        store: tokenStore,
+        refresh: createRefreshAccessToken(tokenStore),
+      }),
     });
 
     queueAxiosError({
@@ -162,7 +166,6 @@ describe('createHttpClient / core', () => {
       },
     });
 
-    expect(tokenStore.clearAuth).not.toHaveBeenCalled();
-    expect(tokenStore.setAccessToken).not.toHaveBeenCalled();
+    expect(tokenStore.write).not.toHaveBeenCalled();
   });
 });

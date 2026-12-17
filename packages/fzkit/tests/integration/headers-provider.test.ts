@@ -1,3 +1,4 @@
+import { createCredential } from '../../src/session';
 import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
 import {
@@ -11,12 +12,26 @@ import {
 
 describe('createHttpClient / headersProvider', () => {
   describe('headersProvider', () => {
+    it.each([
+      ['Authorization', 'Bearer partner'],
+      ['Authorization', ''],
+      ['X-Token', 'partner'],
+    ])('忽略带空白的动态鉴权头，保留显式 %s=%s', async (name, value) => {
+      const http = createHttpClient({
+        accessTokenHeaderName: name,
+        headersProvider: () => ({ [` ${name.toLowerCase()} `]: 'provider' }),
+      });
+      queueCustomHandler(async (config) => ({ data: getHeader(config.headers, name) }));
+      const result = await http.get('/partner', { headers: { [name]: value } });
+      expect(result.data).toBe(value);
+    });
+
     it('同步 headersProvider 注入的 headers 会合并到请求中', async () => {
       const tokenStore = createTokenStore('test-token', 'test-refresh');
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: () => null }),
         headersProvider: () => ({
           'x-trace-id': 'trace-123',
           'x-request-id': 'req-456',
@@ -48,7 +63,7 @@ describe('createHttpClient / headersProvider', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: () => null }),
         headersProvider: async () => {
           // 模拟异步获取（如从 store 读取）
           await new Promise((resolve) => setTimeout(resolve, 10));
@@ -84,7 +99,7 @@ describe('createHttpClient / headersProvider', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: () => null }),
         headersProvider: () => ({
           Authorization: 'Bearer custom-token',
           'x-trace-id': 'trace-1',
@@ -107,7 +122,7 @@ describe('createHttpClient / headersProvider', () => {
         Authorization: 'Bearer default-token',
         'x-trace-id': 'trace-1',
       });
-      expect(tokenStore.getAccessToken).toHaveBeenCalled();
+      expect(tokenStore.read).toHaveBeenCalled();
     });
 
     it('headersProvider 返回小写 authorization 会被忽略，仍注入 store token', async () => {
@@ -115,7 +130,7 @@ describe('createHttpClient / headersProvider', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: () => null }),
         headersProvider: () => ({
           authorization: 'Bearer custom-token',
           'x-trace-id': 'trace-2',
@@ -138,7 +153,7 @@ describe('createHttpClient / headersProvider', () => {
         Authorization: 'Bearer default-token',
         'x-trace-id': 'trace-2',
       });
-      expect(tokenStore.getAccessToken).toHaveBeenCalled();
+      expect(tokenStore.read).toHaveBeenCalled();
     });
 
     it('未配置 headersProvider 时行为不变', async () => {
@@ -146,7 +161,7 @@ describe('createHttpClient / headersProvider', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: () => null }),
       });
 
       let receivedHeaders: Record<string, string> = {};
@@ -172,7 +187,7 @@ describe('createHttpClient / headersProvider', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: () => null }),
         headersProvider: () => ({
           'x-trace-id': 'trace-from-provider',
         }),
@@ -198,7 +213,7 @@ describe('createHttpClient / headersProvider', () => {
         Authorization: 'Bearer explicit-token',
         'x-trace-id': 'trace-from-provider',
       });
-      expect(tokenStore.getAccessToken).not.toHaveBeenCalled();
+      expect(tokenStore.read).not.toHaveBeenCalled();
     });
 
     it('刷新后重试仍会执行 headersProvider', async () => {
@@ -208,8 +223,7 @@ describe('createHttpClient / headersProvider', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
         headersProvider: () => {
           providerCallCount += 1;
           return {
@@ -253,8 +267,7 @@ describe('createHttpClient / headersProvider', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
         headersProvider: () => ({
           Authorization: 'Bearer old-access',
           'x-trace-id': 'trace-after-refresh',
@@ -294,7 +307,7 @@ describe('createHttpClient / headersProvider', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: () => null }),
         headersProvider: () => ({
           Authorization: 'Bearer provider-token',
           'x-trace-id': 'trace-explicit',

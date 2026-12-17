@@ -84,6 +84,35 @@ describe('invokeOnError', () => {
 });
 
 describe('cloneError', () => {
+  it('从原始业务异常读取依赖私有字段的标准错误属性', () => {
+    class SessionFailure extends Error {
+      #reason = new Error('offline');
+      get cause() {
+        return this.#reason;
+      }
+      get message() {
+        return this.#reason.message;
+      }
+      get name() {
+        return this.#reason.name;
+      }
+    }
+    const original = new SessionFailure();
+    const cloned = cloneError(original) as SessionFailure;
+    expect(cloned).toBeInstanceOf(SessionFailure);
+    expect(cloned.cause).toBe(original.cause);
+    expect(cloned.name).toBe(original.name);
+    expect(cloned.message).toBe(original.message);
+  });
+
+  it('复制 fetch 取消异常后仍能访问 DOMException 的原生属性', () => {
+    const original = new DOMException('renewal aborted', 'AbortError');
+    const cloned = cloneError(original);
+    expect(cloned).not.toBe(original);
+    expect(cloned).toBeInstanceOf(DOMException);
+    expect(cloned).toMatchObject({ name: 'AbortError', message: 'renewal aborted' });
+  });
+
   it('cloneError 保留自定义属性', () => {
     const original = new Error('mapped') as Error & {
       code?: string;

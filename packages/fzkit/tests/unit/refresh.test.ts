@@ -1,13 +1,8 @@
 import type { InternalAxiosRequestConfig } from 'axios';
-import { AxiosError, AxiosHeaders } from 'axios';
-import { describe, expect, it, vi } from 'vitest';
+import { AxiosHeaders } from 'axios';
+import { describe, expect, it } from 'vitest';
 import { InternalAxiosRequestState } from '../../src/http-client/types/common';
-import {
-  defaultIsRefreshFailure,
-  shouldBypassSessionRecovery,
-  shouldSkipRefresh,
-  shouldSkipRefreshUrl,
-} from '../../src/http-client/utils/refresh';
+import { shouldSkipRefresh, shouldSkipRefreshUrl } from '../../src/http-client/utils/refresh';
 
 const createRequestConfig = (
   config: Partial<InternalAxiosRequestConfig & InternalAxiosRequestState> = {}
@@ -16,22 +11,6 @@ const createRequestConfig = (
     headers: new AxiosHeaders(),
     ...config,
   } as InternalAxiosRequestConfig & InternalAxiosRequestState;
-};
-
-const makeAxiosError = (
-  options: { status?: number; code?: number; response?: boolean } = {}
-): AxiosError => {
-  const error = new AxiosError('test error');
-  if (options.response !== false) {
-    error.response = {
-      status: options.status ?? 401,
-      data: options.code !== undefined ? { code: options.code } : {},
-      headers: {},
-      statusText: 'Error',
-      config: createRequestConfig(),
-    };
-  }
-  return error;
 };
 
 describe('shouldSkipRefresh', () => {
@@ -83,80 +62,5 @@ describe('shouldSkipRefresh', () => {
 
   it('skipRefreshUrls 为空数组 → 始终 false', () => {
     expect(shouldSkipRefresh([], createRequestConfig({ url: '/auth/login' }))).toBe(false);
-  });
-});
-
-describe('defaultIsRefreshFailure', () => {
-  const baseOptions = { unauthorizedStatusCode: 401, refreshFailureCodes: [1001002] };
-
-  it('非 AxiosError → false（编程/业务 Error 默认不视为鉴权失败）', () => {
-    expect(defaultIsRefreshFailure(new Error('something'), baseOptions)).toBe(false);
-    expect(defaultIsRefreshFailure(new TypeError('boom'), baseOptions)).toBe(false);
-    expect(defaultIsRefreshFailure({ reason: 'boom' }, baseOptions)).toBe(false);
-  });
-
-  it('AxiosError 无 response → false', () => {
-    expect(defaultIsRefreshFailure(makeAxiosError({ response: false }), baseOptions)).toBe(false);
-  });
-
-  it('status >= 500 → false（服务端错误不视为刷新失败）', () => {
-    expect(defaultIsRefreshFailure(makeAxiosError({ status: 500 }), baseOptions)).toBe(false);
-    expect(defaultIsRefreshFailure(makeAxiosError({ status: 502 }), baseOptions)).toBe(false);
-    expect(defaultIsRefreshFailure(makeAxiosError({ status: 503 }), baseOptions)).toBe(false);
-  });
-
-  it('status 等于 unauthorizedStatusCode → true', () => {
-    expect(defaultIsRefreshFailure(makeAxiosError({ status: 401 }), baseOptions)).toBe(true);
-  });
-
-  it('data.code 在 refreshFailureCodes 中 → true', () => {
-    expect(
-      defaultIsRefreshFailure(makeAxiosError({ status: 403, code: 1001002 }), baseOptions)
-    ).toBe(true);
-  });
-
-  it('data.code 不在 refreshFailureCodes 中 → false', () => {
-    expect(
-      defaultIsRefreshFailure(makeAxiosError({ status: 403, code: 999999 }), baseOptions)
-    ).toBe(false);
-  });
-
-  it('data.code 为 undefined 且 status 不匹配 → false', () => {
-    expect(defaultIsRefreshFailure(makeAxiosError({ status: 403 }), baseOptions)).toBe(false);
-  });
-
-  it('自定义 unauthorizedStatusCode 生效', () => {
-    const options = { unauthorizedStatusCode: 498, refreshFailureCodes: [] };
-    expect(defaultIsRefreshFailure(makeAxiosError({ status: 498 }), options)).toBe(true);
-    expect(defaultIsRefreshFailure(makeAxiosError({ status: 401 }), options)).toBe(false);
-  });
-});
-
-describe('shouldBypassSessionRecovery', () => {
-  it('skipRefreshUrls 命中时绕过会话恢复', () => {
-    expect(
-      shouldBypassSessionRecovery({
-        skipRefresh: true,
-        explicitAuthorization: false,
-      })
-    ).toBe(true);
-  });
-
-  it('显式鉴权意图时绕过会话恢复', () => {
-    expect(
-      shouldBypassSessionRecovery({
-        skipRefresh: false,
-        explicitAuthorization: true,
-      })
-    ).toBe(true);
-  });
-
-  it('主会话路径不绕过', () => {
-    expect(
-      shouldBypassSessionRecovery({
-        skipRefresh: false,
-        explicitAuthorization: false,
-      })
-    ).toBe(false);
   });
 });

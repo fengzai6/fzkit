@@ -1,6 +1,6 @@
 {
   "name": "fzkit",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Coordinate token refresh across HTTP, SSE and WebSocket clients with a standalone TypeScript session manager",
   "type": "module",
   "license": "MIT",

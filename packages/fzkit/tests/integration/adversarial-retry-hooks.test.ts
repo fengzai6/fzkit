@@ -1,3 +1,4 @@
+import { createCredential } from '../../src/session';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
@@ -7,7 +8,6 @@ import {
   getHeader,
   queueAxiosError,
   queueCustomHandler,
-  queueMatchedHandler,
   queueResponse,
   wait,
 } from '../test-utils/http-test-server';
@@ -30,8 +30,10 @@ describe('adversarial / retry-hooks', () => {
       });
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        refreshAccessToken,
+        credential: createCredential({
+          store: { read: async () => 'old' },
+          refresh: refreshAccessToken,
+        }),
         retryPolicy: {
           maxRetries: 3,
           shouldRetry,
@@ -52,7 +54,6 @@ describe('adversarial / retry-hooks', () => {
       let attempt = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 2,
           retryDelay: () => 0,
@@ -75,14 +76,14 @@ describe('adversarial / retry-hooks', () => {
       expect(attempt).toBe(1);
     });
 
-    it('5xx 重试时工厂注入 token 会重读 getAccessToken', async () => {
-      let token = 'token-1';
-      const getAccessToken = vi.fn(async () => token);
+    it('5xx 重试时重新获取当前凭据，不重复读取存储', async () => {
+      const read = vi.fn(async () => 'token-1');
+      const credential = createCredential({ store: { read }, refresh: () => 'token-2' });
       const authorizations: string[] = [];
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken,
+        credential,
         retryPolicy: {
           maxRetries: 1,
           retryDelay: () => 0,
@@ -91,7 +92,7 @@ describe('adversarial / retry-hooks', () => {
 
       queueCustomHandler(async (config) => {
         authorizations.push(getHeader(config.headers, 'Authorization') ?? '');
-        token = 'token-2';
+        await credential.refresh();
         throw { status: 500, data: { message: 'server error' } };
       });
       queueCustomHandler(async (config) => {
@@ -103,7 +104,7 @@ describe('adversarial / retry-hooks', () => {
         data: { ok: true },
       });
       expect(authorizations).toEqual(['Bearer token-1', 'Bearer token-2']);
-      expect(getAccessToken.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(read).toHaveBeenCalledOnce();
     });
 
     it('5xx 重试时调用方显式 Authorization 保持不变且不读 store', async () => {
@@ -111,7 +112,7 @@ describe('adversarial / retry-hooks', () => {
       const authorizations: string[] = [];
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken,
+        credential: createCredential({ store: { read: getAccessToken }, refresh: () => null }),
         retryPolicy: {
           maxRetries: 1,
           retryDelay: () => 0,
@@ -140,7 +141,6 @@ describe('adversarial / retry-hooks', () => {
       let attempt = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 5,
           shouldRetry,
@@ -165,7 +165,6 @@ describe('adversarial / retry-hooks', () => {
       const retryDelay = vi.fn((retryCount: number) => retryCount * 100);
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 2,
           retryDelay,
@@ -192,8 +191,7 @@ describe('adversarial / retry-hooks', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
         retryPolicy: {
           maxRetries: 3,
           shouldRetry,
@@ -246,7 +244,6 @@ describe('adversarial / retry-hooks', () => {
       const onError = vi.fn();
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onError,
         retryPolicy: {
           maxRetries: 1,
@@ -269,7 +266,6 @@ describe('adversarial / retry-hooks', () => {
       const onError = vi.fn();
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: () => new Error('业务失败：库存不足'),
         onError,
       });
@@ -290,7 +286,6 @@ describe('adversarial / retry-hooks', () => {
       let calls = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: (response) => {
           calls += 1;
           return {
@@ -312,7 +307,6 @@ describe('adversarial / retry-hooks', () => {
     it('onBusinessResponse 返回非法半对象时不替换响应', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: () =>
           ({
             data: { half: true },
@@ -328,7 +322,6 @@ describe('adversarial / retry-hooks', () => {
     it('onError 返回新 Error 会替换原错误', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onError: () => new Error('mapped client error'),
       });
 
@@ -342,7 +335,6 @@ describe('adversarial / retry-hooks', () => {
     it('onError 抛异常时回退原错误', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onError: () => {
           throw new Error('onError boom');
         },
@@ -365,7 +357,6 @@ describe('adversarial / retry-hooks', () => {
       const onError = vi.fn();
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onError,
       });
 
@@ -377,54 +368,58 @@ describe('adversarial / retry-hooks', () => {
       });
     });
 
-    it('鉴权失败链路中 onAuthFailure 与 onError 各触发一次，且 onError type=refresh', async () => {
+    it('鉴权失败链路中 onExpired 与 onError 各触发一次，且 onError type=refresh', async () => {
       const onError = vi.fn();
-      const onAuthFailure = vi.fn(async (_error?: unknown) => {});
+      const onExpired = vi.fn(async (_error?: unknown) => {});
       const order: string[] = [];
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        refreshAccessToken: async () => '',
+        credential: createCredential({
+          store: { read: async () => 'old' },
+          refresh: async () => '',
+          onExpired: async () => {
+            order.push('onExpired');
+            await onExpired();
+          },
+        }),
         onError: async (error, context) => {
           order.push(`onError:${context.type}`);
           onError(error, context);
-        },
-        onAuthFailure: async (error) => {
-          order.push('onAuthFailure');
-          await onAuthFailure(error);
         },
       });
 
       queueAxiosError({ status: 401 });
       await expect(http.get('/profile')).rejects.toMatchObject({
-        message: 'Refresh token is invalid or expired',
+        message: 'Credential expired',
       });
 
       expect(onError).toHaveBeenCalledTimes(1);
-      expect(onAuthFailure).toHaveBeenCalledTimes(1);
+      expect(onExpired).toHaveBeenCalledTimes(1);
       expect(onError).toHaveBeenCalledWith(
         expect.objectContaining({
-          message: 'Refresh token is invalid or expired',
+          message: 'Credential expired',
         }),
         { type: 'refresh' }
       );
       // 顺序未在 README 中写死；这里只记录实际顺序，供文档补齐参考。
-      expect(new Set(order)).toEqual(new Set(['onError:refresh', 'onAuthFailure']));
+      expect(new Set(order)).toEqual(new Set(['onError:refresh', 'onExpired']));
       expect(order.length).toBe(2);
     });
 
-    it('refresh 网络失败时只 onError(refresh)，不 onAuthFailure', async () => {
+    it('refresh 网络失败时只 onError(refresh)，不 onExpired', async () => {
       const onError = vi.fn();
-      const onAuthFailure = vi.fn(async (_error?: unknown) => {});
+      const onExpired = vi.fn(async (_error?: unknown) => {});
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        refreshAccessToken: async () => {
-          throw new axios.AxiosError('refresh network down');
-        },
+        credential: createCredential({
+          store: { read: async () => 'old' },
+          refresh: async () => {
+            throw new axios.AxiosError('refresh network down');
+          },
+          onExpired,
+        }),
         onError,
-        onAuthFailure,
       });
 
       queueAxiosError({ status: 401 });
@@ -436,40 +431,7 @@ describe('adversarial / retry-hooks', () => {
         expect.objectContaining({ message: 'refresh network down' }),
         { type: 'refresh' }
       );
-      expect(onAuthFailure).not.toHaveBeenCalled();
-    });
-
-    it('未启用 refresh 时 401 触发 onAuthFailure，onError type=request', async () => {
-      const onError = vi.fn();
-      const onAuthFailure = vi.fn(async (_error?: unknown) => {});
-      const order: string[] = [];
-
-      const http = createHttpClient({
-        axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        onError: async (error, context) => {
-          order.push(`onError:${context.type}`);
-          onError(error, context);
-        },
-        onAuthFailure: async (error) => {
-          order.push('onAuthFailure');
-          await onAuthFailure(error);
-        },
-      });
-
-      queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
-      await expect(http.get('/profile')).rejects.toMatchObject({
-        isAxiosError: true,
-        response: { status: 401 },
-      });
-
-      expect(onAuthFailure).toHaveBeenCalledTimes(1);
-      expect(onError).toHaveBeenCalledTimes(1);
-      // 未启用 refresh 时，这是普通请求鉴权失败，不应伪装成 refresh 错误上下文
-      expect(order).toContain('onAuthFailure');
-      expect(onError).toHaveBeenCalledWith(expect.anything(), {
-        type: 'request',
-      });
+      expect(onExpired).not.toHaveBeenCalled();
     });
   });
 
@@ -481,8 +443,7 @@ describe('adversarial / retry-hooks', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
         unauthorizedStatusCode: 498,
         retryPolicy: {
           maxRetries: 3,
@@ -513,8 +474,10 @@ describe('adversarial / retry-hooks', () => {
       const businessCalls: unknown[] = [];
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken: createRefreshAccessToken(tokenStore),
+        credential: createCredential({
+          store: tokenStore,
+          refresh: createRefreshAccessToken(tokenStore),
+        }),
         shouldRefreshByResponse: (response) => {
           const data = response.data as { code?: number };
           return data.code === 40101;
@@ -551,7 +514,7 @@ describe('adversarial / retry-hooks', () => {
     it('headersProvider 异步慢于请求失败时仍应透出 provider 错误而不是静默成功', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'token',
+        credential: createCredential({ store: { read: async () => 'token' }, refresh: () => null }),
         headersProvider: async () => {
           await wait(20);
           throw new Error('slow headers failure');
@@ -573,8 +536,7 @@ describe('adversarial / retry-hooks', () => {
       const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
         dedupePolicy: { enabled: true },
       });
 
@@ -597,7 +559,6 @@ describe('adversarial / retry-hooks', () => {
     it('dedupe 开启时 5xx 仍按 retryPolicy 重试', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
         retryPolicy: {
           maxRetries: 1,
@@ -618,7 +579,6 @@ describe('adversarial / retry-hooks', () => {
       const onError = vi.fn();
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: async () => new Error('async business error'),
         onError,
       });
@@ -637,7 +597,6 @@ describe('adversarial / retry-hooks', () => {
       const onError = vi.fn();
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: async () => {
           throw new Error('async throw business error');
         },
@@ -654,7 +613,6 @@ describe('adversarial / retry-hooks', () => {
       const onError = vi.fn();
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onError,
         retryPolicy: {
           maxRetries: 2,
@@ -676,10 +634,12 @@ describe('adversarial / retry-hooks', () => {
     it('onError 在 refresh 路径替换错误后，调用方收到替换后错误', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        refreshAccessToken: async () => {
-          throw new axios.AxiosError('refresh network');
-        },
+        credential: createCredential({
+          store: { read: async () => 'old' },
+          refresh: async () => {
+            throw new axios.AxiosError('refresh network');
+          },
+        }),
         onError: () => new Error('mapped refresh failure'),
       });
       queueAxiosError({ status: 401 });
@@ -692,7 +652,7 @@ describe('adversarial / retry-hooks', () => {
       let providerCalls = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'tok',
+        credential: createCredential({ store: { read: async () => 'tok' }, refresh: () => null }),
         headersProvider: () => {
           providerCalls += 1;
           return { 'x-attempt': String(providerCalls) };
@@ -722,8 +682,10 @@ describe('adversarial / retry-hooks', () => {
       const shouldRetry = vi.fn(() => true);
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        refreshAccessToken,
+        credential: createCredential({
+          store: { read: async () => 'old' },
+          refresh: refreshAccessToken,
+        }),
         unauthorizedStatusCode: 498,
         retryPolicy: {
           maxRetries: 1,
@@ -741,16 +703,18 @@ describe('adversarial / retry-hooks', () => {
   });
 
   describe('编程错误边界', () => {
-    it('refreshAccessToken 抛 TypeError 时默认不 onAuthFailure，onError type=refresh', async () => {
-      const onAuthFailure = vi.fn(async (_error?: unknown) => {});
+    it('refreshAccessToken 抛 TypeError 时默认不 onExpired，onError type=refresh', async () => {
+      const onExpired = vi.fn(async (_error?: unknown) => {});
       const onError = vi.fn();
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        refreshAccessToken: async () => {
-          throw new TypeError('cannot read property of undefined');
-        },
-        onAuthFailure,
+        credential: createCredential({
+          store: { read: async () => 'old' },
+          refresh: async () => {
+            throw new TypeError('cannot read property of undefined');
+          },
+          onExpired,
+        }),
         onError,
       });
 
@@ -758,7 +722,7 @@ describe('adversarial / retry-hooks', () => {
       await expect(http.get('/profile')).rejects.toMatchObject({
         message: 'cannot read property of undefined',
       });
-      expect(onAuthFailure).not.toHaveBeenCalled();
+      expect(onExpired).not.toHaveBeenCalled();
       expect(onError).toHaveBeenCalledWith(
         expect.objectContaining({
           message: 'cannot read property of undefined',
@@ -771,7 +735,6 @@ describe('adversarial / retry-hooks', () => {
       const onError = vi.fn();
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: () => {
           throw new Error('business throw error');
         },
@@ -795,7 +758,6 @@ describe('adversarial / retry-hooks', () => {
       const onError = vi.fn();
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: () => {
           // 故意抛字符串，验证 normalize 路径
           // eslint-disable-next-line no-throw-literal

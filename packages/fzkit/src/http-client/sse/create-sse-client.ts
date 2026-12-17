@@ -19,24 +19,7 @@ import {
   resolveSseUrl,
 } from './utils';
 
-export type SseUnauthorizedDecision =
-  | { type: 'retry'; token: string }
-  | { type: 'close'; /** 会话层已上报过终态错误，传输层不再重复上报 401 */ reported?: boolean }
-  | { type: 'transient' };
-
-export interface SseAuthSession {
-  /** 401 时决策下一步：retry(token) / close / transient。鉴权恢复状态由会话层持有。 */
-  onUnauthorized(input: {
-    explicitAuthorization: boolean;
-    skipRefresh: boolean;
-    usedToken: string;
-  }): Promise<SseUnauthorizedDecision>;
-  /** 成功建流后回调，供会话层复位鉴权恢复状态（onOpen 之前调用）。 */
-  onConnected(): void;
-}
-
 export interface CreateSseClientDependencies {
-  /** 使用共享凭据，取代 createAuthSession；仅 GET 建连鉴权失败可恢复一次。 */
   credential?: Credential;
   accessTokenHeaderName?: string;
   accessTokenPrefix?: string;
@@ -49,18 +32,13 @@ export interface CreateSseClientDependencies {
   prepareHeaders?: (
     options: SseOptions,
     url: string,
-    lastEventId?: string,
-    /** 会话恢复已决定的 token，优先于 store 回读，对齐 HTTP 重试路径 */
-    recoveryToken?: string
+    lastEventId?: string
   ) => Promise<SsePreparedRequest> | SsePreparedRequest;
-  /** 每次订阅创建独立鉴权会话，内部持有该订阅的鉴权恢复状态 */
-  createAuthSession?: () => SseAuthSession;
   /**
    * 自定义最终 URL 解析（集成层注入 axios 语义，含 params 序列化与 baseURL 拼接）。
    * 缺省用 baseURL 拼接（与 axios combineURLs 一致）。返回的 URL 也会写入 SseError.url。
    */
   resolveUrl?: (url: string, options: SseOptions) => string;
-  getUsedToken?: (headers: Headers) => string;
   setTimeout?: (callback: () => void, delay: number) => ReturnType<typeof setTimeout>;
   clearTimeout?: (timer: ReturnType<typeof setTimeout>) => void;
 }
@@ -101,6 +79,9 @@ interface ConnectionAttempt {
 }
 
 export const createSseClient = (dependencies: CreateSseClientDependencies) => {
+  if ('createAuthSession' in dependencies || 'getUsedToken' in dependencies) {
+    throw new TypeError('Use credential for SSE authentication');
+  }
   return (url: string, options: SseOptions = {}): SseSubscription => {
     const fetchImplementation = options.fetch ?? dependencies.fetch ?? globalThis.fetch;
     const { credential } = dependencies;
@@ -118,12 +99,10 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     let lastError: unknown;
     let lastErrorStatus: number | undefined;
     let serverRetryMs: number | undefined;
-    let usedToken = '';
     let timer: ReturnType<typeof setTimeout> | undefined;
     let activeAttempt: ConnectionAttempt | undefined;
     let activeUrl: string | undefined;
 
-    const authSession = credential ? undefined : dependencies.createAuthSession?.();
     let recovered = false;
 
     // 经函数读取状态：闭包（timer / abort 监听）会异步改写 state，
@@ -242,7 +221,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     const isUnauthorized = (status: number) =>
       dependencies.isUnauthorized?.(status) ?? status === 401;
 
-    const connect = async (recoveryToken?: string, updated?: CredentialSnapshot): Promise<void> => {
+    const connect = async (updated?: CredentialSnapshot): Promise<void> => {
       if (state === 'closed') return;
       state = 'connecting';
       const attempt: ConnectionAttempt = {
@@ -259,7 +238,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
 
       try {
         const prepared = dependencies.prepareHeaders
-          ? await dependencies.prepareHeaders(options, url, lastEventId, recoveryToken)
+          ? await dependencies.prepareHeaders(options, url, lastEventId)
           : {
               headers: new Headers(dependencies.defaultHeaders?.(method)),
               explicitAuthorization: false,
@@ -335,41 +314,16 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           return;
         }
 
-        const unauthorized = isUnauthorized(response.status);
-        if (credential && unauthorized) {
+        if (isUnauthorized(response.status)) {
           discardBody(response);
-          if (snapshot && !attempt.skipRefresh && !recovered && method === 'GET') {
+          if (credential && snapshot && !attempt.skipRefresh && !recovered && method === 'GET') {
             recovered = true;
             try {
-              return void connect(undefined, await credential.recover(snapshot));
+              return void connect(await credential.recover(snapshot));
             } catch (error) {
               if (!isClosed()) reportError(error);
             }
           } else {
-            reportError(
-              new Error(`SSE request failed with status ${response.status}`),
-              response.status
-            );
-          }
-          return close('error');
-        }
-
-        // 每次连接重新提取当前请求实际携带的 token；未携带时清空，不跨连接残留
-        usedToken = dependencies.getUsedToken?.(headers) ?? '';
-
-        if (unauthorized && authSession) {
-          const decision = await authSession.onUnauthorized({
-            explicitAuthorization: attempt.explicitAuthorization,
-            skipRefresh: attempt.skipRefresh,
-            usedToken,
-          });
-          discardBody(response);
-          if (decision.type === 'retry') {
-            return void connect(decision.token);
-          }
-          if (decision.type === 'transient') return schedule('transient');
-          // 会话层已通过 onError 上报终态错误时不重复上报（避免同一失败双触发）
-          if (!isClosed() && !decision.reported) {
             reportError(
               new Error(`SSE request failed with status ${response.status}`),
               response.status
@@ -406,7 +360,6 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         // 建流成功进入 open：复位会话层鉴权恢复状态，允许长连接后续 401 再次恢复
         state = 'open';
         recovered = false;
-        authSession?.onConnected();
 
         // 读取流之前等待 onOpen 完成：同步 throw 与异步 rejection 统一视为建连失败
         try {

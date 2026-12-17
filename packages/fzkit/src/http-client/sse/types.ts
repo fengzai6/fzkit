@@ -34,12 +34,12 @@ export type SseCloseReason = 'manual' | 'signal' | 'error' | 'reconnect-disabled
 /** 订阅生命周期状态（connecting / open / retrying / closed） */
 export type SseState = 'connecting' | 'open' | 'retrying' | 'closed';
 
-export type SseRetryReason = 'error' | 'eof' | 'idle' | 'transient';
+export type SseRetryReason = 'error' | 'eof' | 'idle';
 
 export interface SseRetryInfo {
   /** 连续失败次数（收到消息后归零），从 1 起 */
   attempt: number;
-  /** 本次重连前的等待时长（ms）：默认 eof/idle 优先服务端 retry: 提示、error/transient 走指数退避，可由 retryDelay 定制 */
+  /** 本次重连前的等待时长（ms）：默认 eof/idle 优先服务端 retry: 提示、error 走指数退避，可由 retryDelay 定制 */
   delayMs: number;
   reason: SseRetryReason;
 }
@@ -101,7 +101,7 @@ export interface SseOptions {
   connectTimeoutMs?: number;
   /**
    * 自定义重连延迟（ms）。缺省为指数退避（1s ~ 30s），
-   * eof/idle 时优先服务端 retry: 提示、error/transient 只用退避。
+   * eof/idle 时优先服务端 retry: 提示、error 只用退避。
    * attempt 为 1-based 连续失败次数，与 onRetry 的 attempt 一致；
    * 返回非有限数 / 非正数按 0 处理；抛错视为订阅终态失败（onError + 关闭）。
    */

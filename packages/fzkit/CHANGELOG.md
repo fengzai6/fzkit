@@ -4,6 +4,24 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
+### Breaking Changes
+
+- `createCredential<T>` 使用 `store.read`、可选的 `store.write` 和 `refresh` 读写同一种业务对象。移除 `getToken`、`setToken`、`clearToken`；用 `resolve` 提取 token 和过期时间。主动清理及确认失效时调用 `store.write(null)`，纯 Cookie 改用 `clear` 回调。
+- `createHttpClient` 移除内置 token 管理、冷却配置及 `TokenRefreshManager` 导出。需要自动续期的服务共享 `Credential` 实例；没有凭据时不自动恢复。只有无请求体的 GET、HEAD、OPTIONS 会在鉴权失败后自动重放一次。
+- 独立 SSE 移除 `createAuthSession` 和 `getUsedToken`，统一通过 `credential` 恢复 GET 建连。续期失败仅通知订阅并关闭，不再触发 `transient` 重连。详见 [0.2.x / 0.3.x 迁移指南](https://github.com/fengzai6/fzkit/blob/v0.4.0/packages/fzkit/README.md#从-02x--03x-迁移)。
+
+### Added
+
+- `createCredential` 支持 `refreshBufferMs`，默认 `0`。读取进入窗口的凭据时等待续期完成，同一实例上的并发请求共享结果。
+
+### Fixed
+
+- `createHttpClient` 在发送前等待凭据续期失败时，按请求调用一次 `onError`，来源为 `refresh`，与 401 后恢复失败一致。初次读取存储失败仍归为 `request`。
+- `headersProvider` 不能通过字段名首尾空白覆盖请求的显式鉴权头。`http.sse()` 命中自定义鉴权失败状态时，不再按传输错误重发请求。
+- `createHttpClient` 支持配置类的凭据和策略 getter，兼容浅复制请求配置的 Axios 适配器。共享续期失败时保留取消标记、错误类型和 `cause`。
+
 ## [0.3.1] - 2026-12-15
 
 ### Changed

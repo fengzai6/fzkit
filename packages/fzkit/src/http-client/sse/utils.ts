@@ -19,7 +19,6 @@ export const createSseHeaders = (input: {
   defaultHeaders?: SseHeadersInit;
   optionHeaders?: SseHeadersInit;
   providerHeaders?: SseHeadersInit;
-  authorization?: { name: string; value: string };
   lastEventId?: string;
 }): Headers => {
   const headers = new Headers(input.defaultHeaders);
@@ -33,9 +32,6 @@ export const createSseHeaders = (input: {
     }
   });
   new Headers(input.providerHeaders).forEach((value, name) => headers.set(name, value));
-  if (input.authorization) {
-    headers.set(input.authorization.name, input.authorization.value);
-  }
   // SSE 必须强制 Accept，避免被 Axios 默认 application/json 挡住
   headers.set('Accept', 'text/event-stream');
   if (input.lastEventId !== undefined) {
@@ -67,7 +63,7 @@ export const MAX_SERVER_RETRY_MS = 300_000;
 /**
  * 按重连原因计算延迟：
  * - eof / idle：服务端 retry: 提示生效（缺失时退回指数退避），符合 SSE 规范语义；
- * - error / transient：仅用指数退避。服务器提示不抬升失败重连的下限，
+ * - error：仅用指数退避。服务器提示不抬升失败重连的下限，
  *   避免一次网络瞬断被巨大 hint 放大成分钟级失联。
  */
 export const resolveReconnectDelay = (

@@ -1,3 +1,4 @@
+import { createCredential } from '../../src/session';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
@@ -5,41 +6,98 @@ import { createTokenStore, queueAxiosError, queueResponse } from '../test-utils/
 
 describe('createHttpClient / hooks', () => {
   describe('onError', () => {
+    it('共享提前续期被取消时，每个等待者都能识别独立的取消错误', async () => {
+      const failure = new axios.CanceledError('renewal canceled');
+      const refresh = vi.fn().mockRejectedValue(failure);
+      const credential = createCredential({
+        store: { read: () => ({ token: 'old', expiresAt: 1 }) },
+        refresh,
+      });
+      const onError = vi.fn();
+      const http = createHttpClient({ credential, onError });
+      const results = await Promise.allSettled([http.get('/one'), http.get('/two')]);
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(onError).toHaveBeenCalledTimes(2);
+      for (const result of results) {
+        if (result.status !== 'rejected') throw new Error('expected cancellation');
+        expect(axios.isCancel(result.reason)).toBe(true);
+        expect(result.reason).toBeInstanceOf(axios.CanceledError);
+        expect(onError).toHaveBeenCalledWith(result.reason, { type: 'refresh' });
+      }
+      expect(onError.mock.calls[0][0]).not.toBe(onError.mock.calls[1][0]);
+    });
+
+    it('401 恢复失败保留业务异常类型及 cause', async () => {
+      class RenewalError extends Error {}
+      const cause = new Error('offline');
+      const failure = new RenewalError('renewal failed', { cause });
+      const credential = createCredential({
+        store: { read: () => 'old' },
+        refresh: () => {
+          throw failure;
+        },
+      });
+      const onError = vi.fn();
+      const http = createHttpClient({ credential, onError });
+      queueAxiosError({ status: 401 });
+      await expect(http.get('/profile')).rejects.toBeInstanceOf(RenewalError);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(RenewalError), {
+        type: 'refresh',
+      });
+      expect(onError.mock.calls[0][0].cause).toBe(cause);
+    });
+
+    it('共享续期失败保留 Axios 原因并隔离响应数据', async () => {
+      const cause = new Error('unavailable');
+      const credential = createCredential({
+        store: { read: () => ({ token: 'old', expiresAt: 1 }) },
+        refresh: async () => {
+          const response = await axios.post('/renew');
+          throw axios.AxiosError.from(cause, 'ERR_BAD_RESPONSE', response.config, null, response);
+        },
+      });
+      const onError = vi.fn();
+      const http = createHttpClient({ credential, onError });
+      queueResponse({ status: 503, data: { detail: { reason: 'offline' } } });
+      await Promise.allSettled([http.get('/one'), http.get('/two')]);
+      expect(onError).toHaveBeenCalledTimes(2);
+      const [[first], [second]] = onError.mock.calls;
+      expect(first.cause).toBe(cause);
+      expect(second.cause).toBe(cause);
+      first.response.data.detail.reason = 'changed';
+      expect(second.response.data.detail.reason).toBe('offline');
+    });
+
     it('刷新鉴权失败时 onError 只触发一次', async () => {
       const tokenStore = createTokenStore('old-access', 'old-refresh');
       const onError = vi.fn();
-      const onAuthFailure = vi.fn();
-      const refreshAccessToken = vi.fn(async () => {
-        // 空 token 由工厂按鉴权失败处理
-        return '';
-      });
+      const onExpired = vi.fn();
+      const refreshAccessToken = vi.fn(async () => null);
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken, onExpired }),
         onError,
-        onAuthFailure,
       });
 
       queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
 
       await expect(http.get('/profile')).rejects.toMatchObject({
-        message: 'Refresh token is invalid or expired',
+        message: 'Credential expired',
       });
 
       expect(onError).toHaveBeenCalledTimes(1);
       expect(onError).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'Refresh token is invalid or expired' }),
+        expect.objectContaining({ message: 'Credential expired' }),
         { type: 'refresh' }
       );
-      expect(onAuthFailure).toHaveBeenCalledTimes(1);
+      expect(onExpired).toHaveBeenCalledTimes(1);
     });
 
     it('刷新网络失败时 onError 只触发一次', async () => {
       const tokenStore = createTokenStore('old-access', 'old-refresh');
       const onError = vi.fn();
-      const onAuthFailure = vi.fn();
+      const onExpired = vi.fn();
       const refreshAccessToken = vi.fn(async () => {
         const error = new axios.AxiosError('Network error');
         error.isAxiosError = true;
@@ -48,10 +106,8 @@ describe('createHttpClient / hooks', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken, onExpired }),
         onError,
-        onAuthFailure,
       });
 
       queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
@@ -64,7 +120,7 @@ describe('createHttpClient / hooks', () => {
       expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Network error' }), {
         type: 'refresh',
       });
-      expect(onAuthFailure).not.toHaveBeenCalled();
+      expect(onExpired).not.toHaveBeenCalled();
     });
   });
 
@@ -72,7 +128,6 @@ describe('createHttpClient / hooks', () => {
     it('返回完整 AxiosResponse 形态对象时会替换原响应', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: () => ({
           status: 200,
           data: { replaced: true },
@@ -92,7 +147,6 @@ describe('createHttpClient / hooks', () => {
     it('仅含 status/data 的业务对象不会被当成响应替换', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: () =>
           ({
             status: 0,

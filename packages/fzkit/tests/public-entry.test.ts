@@ -3,12 +3,9 @@ import * as rootEntry from '../src';
 import * as httpClientEntry from '../src/http-client';
 import * as sseEntry from '../src/sse';
 import type {
-  AccessTokenDetail,
-  AccessTokenResult,
   BusinessResponseResult,
   DedupePolicy,
   ErrorContext,
-  ErrorMessages,
   HttpClientOptions,
   HttpClientInstance,
   RequestDedupePolicy,
@@ -22,20 +19,12 @@ import type {
   SseState,
   SseSubscription,
 } from '../src/http-client';
-import type {
-  CreateSseClientDependencies,
-  SseAuthSession,
-  SsePreparedRequest,
-  SseUnauthorizedDecision,
-} from '../src/sse';
+import type { CreateSseClientDependencies, SsePreparedRequest } from '../src/sse';
 
 type PublicHttpClientTypes = [
-  AccessTokenDetail,
-  AccessTokenResult,
   BusinessResponseResult,
   DedupePolicy,
   ErrorContext,
-  ErrorMessages,
   HttpClientOptions,
   HttpClientInstance,
   RequestDedupePolicy,
@@ -51,15 +40,10 @@ type PublicHttpClientTypes = [
 ];
 
 const ROOT_RUNTIME_EXPORTS = ['createHttpClient'];
-const HTTP_CLIENT_RUNTIME_EXPORTS = ['SseError', 'TokenRefreshManager', 'createHttpClient'];
+const HTTP_CLIENT_RUNTIME_EXPORTS = ['SseError', 'createHttpClient'];
 const SSE_RUNTIME_EXPORTS = ['SseError', 'createSseClient'];
 
-type PublicSseTypes = [
-  CreateSseClientDependencies,
-  SseAuthSession,
-  SsePreparedRequest,
-  SseUnauthorizedDecision,
-];
+type PublicSseTypes = [CreateSseClientDependencies, SsePreparedRequest];
 
 describe('public entries', () => {
   it('根入口只公开 createHttpClient', () => {

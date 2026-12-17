@@ -16,7 +16,6 @@ describe('createHttpClient / dedupe adversarial timeout', () => {
   const createDedupeHttp = (axiosConfig: Record<string, unknown> = {}) =>
     createHttpClient({
       axiosConfig: { baseURL: '/api', ...axiosConfig },
-      getAccessToken: async () => '',
       dedupePolicy: { enabled: true },
     });
 
@@ -595,7 +594,6 @@ describe('createHttpClient / dedupe adversarial timeout', () => {
   it('默认 15s 客户端 timeout 在未覆盖时确实存在（defaults 观察）', () => {
     const http = createHttpClient({
       axiosConfig: { baseURL: '/api' },
-      getAccessToken: async () => '',
       dedupePolicy: { enabled: true },
     });
 

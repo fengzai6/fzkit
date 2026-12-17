@@ -1,3 +1,4 @@
+import { createCredential } from '../../src/session';
 import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
 import type { SseSubscription } from '../../src/http-client';
@@ -12,7 +13,7 @@ describe('SSE subscription', () => {
   it('createHttpClient 暴露 sse 订阅方法', () => {
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
-      getAccessToken: async () => 'token',
+      credential: createCredential({ store: { read: async () => 'token' }, refresh: () => null }),
     });
 
     expect(http.sse).toBeTypeOf('function');
@@ -22,7 +23,7 @@ describe('SSE subscription', () => {
     const fetch = createFetchSequence([createSseResponse([])]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test/v1' },
-      getAccessToken: async () => 'token',
+      credential: createCredential({ store: { read: async () => 'token' }, refresh: () => null }),
     });
 
     http.sse('events', { fetch, reconnect: false });
@@ -37,7 +38,10 @@ describe('SSE subscription', () => {
         baseURL: 'https://api.test',
         headers: { common: { 'x-default': 'default' }, get: { 'x-method': 'get' } } as never,
       },
-      getAccessToken: async () => 'session-token',
+      credential: createCredential({
+        store: { read: async () => 'session-token' },
+        refresh: () => null,
+      }),
       headersProvider: async () => ({ 'x-provider': 'provider', authorization: 'ignored' }),
     });
 
@@ -65,8 +69,10 @@ describe('SSE subscription', () => {
     const fetch = createFetchSequence([new Response(null, { status: 401 }), createSseResponse([])]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
-      getAccessToken: async () => token,
-      refreshAccessToken,
+      credential: createCredential({
+        store: { read: async () => token },
+        refresh: refreshAccessToken,
+      }),
     });
 
     http.sse('/events', { fetch, reconnect: false });
@@ -83,8 +89,10 @@ describe('SSE subscription', () => {
     const fetch = createFetchSequence([new Response(null, { status: 401 }), createSseResponse([])]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
-      getAccessToken: async () => 'stale-token',
-      refreshAccessToken,
+      credential: createCredential({
+        store: { read: async () => 'stale-token' },
+        refresh: refreshAccessToken,
+      }),
     });
 
     http.sse('/events', { fetch, reconnect: false });
@@ -127,8 +135,10 @@ describe('SSE subscription', () => {
     ]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
-      getAccessToken: async () => token,
-      refreshAccessToken,
+      credential: createCredential({
+        store: { read: async () => token },
+        refresh: refreshAccessToken,
+      }),
     });
 
     http.sse('/events', { fetch, reconnect: true, onClose, onError });
@@ -155,9 +165,10 @@ describe('SSE subscription', () => {
     ]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
-      getAccessToken: async () => token,
-      refreshAccessToken,
-      refreshCooldownMs: 0,
+      credential: createCredential({
+        store: { read: async () => token },
+        refresh: refreshAccessToken,
+      }),
     });
 
     vi.useFakeTimers();
@@ -178,34 +189,33 @@ describe('SSE subscription', () => {
     }
   });
 
-  it('refresh 鉴权失败时 onAuthFailure 一次、onError 一次、关闭且不传输重连', async () => {
+  it('refresh 鉴权失败时 onExpired 一次、onError 一次、关闭且不传输重连', async () => {
     const refreshAccessToken = vi.fn(async () => {
       throw Object.assign(new Error('refresh 401'), { response: { status: 401 } });
     });
-    const onAuthFailure = vi.fn();
+    const onExpired = vi.fn();
     const clientOnError = vi.fn();
     const subscriptionOnError = vi.fn();
     const onClose = vi.fn();
     const fetch = createFetchSequence([new Response(null, { status: 401 })]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
-      getAccessToken: async () => 'old-token',
-      refreshAccessToken,
-      onAuthFailure,
+      credential: createCredential({
+        store: { read: async () => 'old-token' },
+        refresh: refreshAccessToken,
+        onExpired,
+        isExpired: () => true,
+      }),
       onError: clientOnError,
-      isRefreshFailure: () => true,
     });
 
     http.sse('/events', { fetch, onClose, onError: subscriptionOnError, reconnect: true });
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
-    expect(onAuthFailure).toHaveBeenCalledTimes(1);
-    // 终态错误只上报一次，且与 HTTP 一致走客户端级 onError；订阅级不重复补发
-    expect(clientOnError).toHaveBeenCalledTimes(1);
-    expect(clientOnError).toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'Refresh token is invalid or expired' }),
-      expect.objectContaining({ type: 'refresh' })
+    expect(onExpired).toHaveBeenCalledTimes(1);
+    expect(clientOnError).not.toHaveBeenCalled();
+    expect(subscriptionOnError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cause: expect.objectContaining({ message: 'refresh 401' }) })
     );
-    expect(subscriptionOnError).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledTimes(1);
     // 给 schedule 一点机会；若误 schedule，后续 tick 会多一次 fetch
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -221,8 +231,10 @@ describe('SSE subscription', () => {
     const fetch = createFetchSequence([new Response(null, { status: 498 }), createSseResponse([])]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
-      getAccessToken: async () => token,
-      refreshAccessToken,
+      credential: createCredential({
+        store: { read: async () => token },
+        refresh: refreshAccessToken,
+      }),
       unauthorizedStatusCode: 498,
     });
 
@@ -231,17 +243,19 @@ describe('SSE subscription', () => {
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
   });
 
-  it('显式 auth 与 skipRefreshUrl 的 401 不 refresh、不触发 onAuthFailure，各上报一次', async () => {
+  it('显式 auth 与 skipRefreshUrl 的 401 不 refresh、不触发 onExpired，各上报一次', async () => {
     const refreshAccessToken = vi.fn(async () => 'new-token');
-    const onAuthFailure = vi.fn();
+    const onExpired = vi.fn();
     const response = new Response(null, { status: 401 });
     const onErrorExplicit = vi.fn();
     const onErrorSkip = vi.fn();
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
-      getAccessToken: async () => 'session-token',
-      refreshAccessToken,
-      onAuthFailure,
+      credential: createCredential({
+        store: { read: async () => 'session-token' },
+        refresh: refreshAccessToken,
+        onExpired,
+      }),
       skipRefreshUrls: ['/auth'],
     });
 
@@ -259,7 +273,7 @@ describe('SSE subscription', () => {
     await vi.waitFor(() => expect(onErrorExplicit).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(onErrorSkip).toHaveBeenCalledTimes(1));
     expect(refreshAccessToken).not.toHaveBeenCalled();
-    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(onExpired).not.toHaveBeenCalled();
     expect(onErrorExplicit).toHaveBeenCalledWith(
       expect.objectContaining({ message: 'SSE request failed with status 401', status: 401 })
     );
@@ -648,35 +662,29 @@ describe('SSE subscription', () => {
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('reconnect-disabled'));
   });
 
-  it('未配置 refresh 时 401 只上报一次终态错误（客户端级 onError）', async () => {
-    const onAuthFailure = vi.fn();
+  it('未配置凭据时 401 只上报一次终态错误（订阅级 onError）', async () => {
     const clientOnError = vi.fn();
     const subscriptionOnError = vi.fn();
     const onClose = vi.fn();
     const fetch = createFetchSequence([new Response(null, { status: 401 })]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
-      getAccessToken: async () => 'token',
-      onAuthFailure,
       onError: clientOnError,
     });
 
     http.sse('/events', { fetch, onError: subscriptionOnError, onClose, reconnect: false });
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
-    expect(onAuthFailure).toHaveBeenCalledTimes(1);
-    expect(clientOnError).toHaveBeenCalledTimes(1);
-    expect(clientOnError).toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'SSE request failed with status 401' }),
-      expect.objectContaining({ type: 'request' })
+    expect(clientOnError).not.toHaveBeenCalled();
+    expect(subscriptionOnError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: 'SSE request failed with status 401', status: 401 })
     );
-    expect(subscriptionOnError).not.toHaveBeenCalled();
   });
 
   it('http.sse 的 params 按 axios 语义序列化进最终 URL', async () => {
     const fetch = createFetchSequence([createSseResponse([])]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test/v1' },
-      getAccessToken: async () => 'token',
+      credential: createCredential({ store: { read: async () => 'token' }, refresh: () => null }),
     });
 
     http.sse('/events', { fetch, reconnect: false, params: { a: 1, b: 'two' } });
@@ -865,7 +873,7 @@ describe('SSE subscription', () => {
     const fetch = createFetchSequence([createSseResponse([]), createSseResponse([])]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
-      getAccessToken: async () => 'token',
+      credential: createCredential({ store: { read: async () => 'token' }, refresh: () => null }),
     });
 
     http.sse('/events', { fetch, reconnect: false });
@@ -950,7 +958,7 @@ describe('SSE subscription', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('鉴权 transient 失败走 onRetry(reason=transient) 而非终态', async () => {
+  it('续期网络失败关闭订阅，不进入传输重连', async () => {
     const refreshAccessToken = vi.fn(async () => {
       throw new Error('refresh network error');
     });
@@ -958,14 +966,16 @@ describe('SSE subscription', () => {
     const fetch = createFetchSequence([new Response(null, { status: 401 })]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test' },
-      getAccessToken: async () => 'old-token',
-      refreshAccessToken,
+      credential: createCredential({
+        store: { read: async () => 'old-token' },
+        refresh: refreshAccessToken,
+      }),
     });
 
-    http.sse('/events', { fetch, onRetry });
-    await vi.waitFor(() =>
-      expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ reason: 'transient' }))
-    );
+    const onClose = vi.fn();
+    http.sse('/events', { fetch, onRetry, onClose });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
+    expect(onRetry).not.toHaveBeenCalled();
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
   });
 
@@ -998,7 +1008,7 @@ describe('SSE subscription', () => {
     const fetch = createFetchSequence([createSseResponse([])]);
     const http = createHttpClient({
       axiosConfig: { baseURL: 'https://api.test', withCredentials: true },
-      getAccessToken: async () => 'token',
+      credential: createCredential({ store: { read: async () => 'token' }, refresh: () => null }),
     });
 
     http.sse('/events', { fetch, reconnect: false });

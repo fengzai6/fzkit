@@ -29,7 +29,7 @@ describe('dedupe 类型边界', () => {
   });
 
   it('createHttpClient 实例的方法接受请求级 dedupePolicy', () => {
-    const http = createHttpClient({ axiosConfig: {}, getAccessToken: () => 't' });
+    const http = createHttpClient({ axiosConfig: {} });
 
     const neverCalled = () => {
       http.get('/a', { dedupePolicy: { enabled: false } });
@@ -43,7 +43,7 @@ describe('dedupe 类型边界', () => {
   });
 
   it('函数式调用形态同样接受 dedupePolicy（与运行时一致）', () => {
-    const http = createHttpClient({ axiosConfig: {}, getAccessToken: () => 't' });
+    const http = createHttpClient({ axiosConfig: {} });
 
     const neverCalled = () => {
       // 配置形态：带 dedupePolicy 命中 FzkitCallable 的具体 overload
@@ -57,7 +57,7 @@ describe('dedupe 类型边界', () => {
   });
 
   it('request 拦截器回调可读请求级 dedupePolicy，但不暴露内部 __* 状态', () => {
-    const http = createHttpClient({ axiosConfig: {}, getAccessToken: () => 't' });
+    const http = createHttpClient({ axiosConfig: {} });
     http.interceptors.request.use((config) => {
       const enabled: boolean | undefined = config.dedupePolicy?.enabled;
       expectTypeOf(enabled).toEqualTypeOf<boolean | undefined>();
@@ -74,7 +74,6 @@ describe('dedupe 类型边界', () => {
   it('HttpClientInstance 结构兼容 AxiosInstance，且保留 sse', () => {
     const http: HttpClientInstance = createHttpClient({
       axiosConfig: {},
-      getAccessToken: () => 't',
     });
     const asPlain: AxiosInstance = http;
     expectTypeOf(http).toMatchTypeOf(asPlain);

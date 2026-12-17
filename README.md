@@ -8,7 +8,7 @@
 
 | Package                     | Description                       | Status                                               |
 | --------------------------- | --------------------------------- | ---------------------------------------------------- |
-| [`fzkit`](./packages/fzkit) | 会话核心、Axios 适配、HTTP 和 SSE | [0.3.1](https://www.npmjs.com/package/fzkit/v/0.3.1) |
+| [`fzkit`](./packages/fzkit) | 会话核心、Axios 适配、HTTP 和 SSE | [0.4.0](https://www.npmjs.com/package/fzkit/v/0.4.0) |
 
 ## Development
 

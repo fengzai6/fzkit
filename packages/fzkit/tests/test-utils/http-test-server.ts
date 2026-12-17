@@ -166,22 +166,16 @@ export const queueAxiosError = ({
   });
 };
 
-export const createTokenStore = (initialAccessToken: string, initialRefreshToken: string) => {
-  let accessToken = initialAccessToken;
-  let refreshToken = initialRefreshToken;
+type Login = { token: string; refreshToken: string };
+
+export const createTokenStore = (token: string, refreshToken: string) => {
+  let stored: Login | null = { token, refreshToken };
 
   return {
-    getAccessToken: vi.fn(async () => accessToken),
-    getRefreshToken: vi.fn(async () => refreshToken),
-    setAccessToken: vi.fn((nextAccessToken: string) => {
-      accessToken = nextAccessToken;
-    }),
-    setRefreshToken: vi.fn((nextRefreshToken: string) => {
-      refreshToken = nextRefreshToken;
-    }),
-    clearAuth: vi.fn(() => {
-      accessToken = '';
-      refreshToken = '';
+    read: vi.fn(async () => stored),
+    getRefreshToken: vi.fn(async () => stored?.refreshToken),
+    write: vi.fn((value: Login | null) => {
+      stored = value;
     }),
   };
 };
@@ -203,11 +197,7 @@ export const createRefreshAccessToken = (tokenStore: ReturnType<typeof createTok
       throw new Error('missing accessToken');
     }
 
-    tokenStore.setAccessToken(data.accessToken);
-    if (data.refreshToken !== undefined) {
-      tokenStore.setRefreshToken(data.refreshToken);
-    }
-    return data.accessToken;
+    return { token: data.accessToken, refreshToken: data.refreshToken ?? refreshToken };
   };
 };
 

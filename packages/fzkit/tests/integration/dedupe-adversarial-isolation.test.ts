@@ -1,3 +1,4 @@
+import { createCredential } from '../../src/session';
 import axios, { AxiosError, type AxiosResponse } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
@@ -26,7 +27,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
     it('并发消费者各自 mutate 深层数组/对象时互不影响', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -62,7 +62,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
       const CONCURRENCY = 64;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -114,7 +113,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -143,7 +141,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
     it('合并 AxiosError 时，各自 mutate response.data 深层字段互不影响', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -202,7 +199,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
       const CONCURRENCY = 48;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -263,7 +259,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -311,7 +306,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
             },
           ],
         },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -364,7 +358,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
         onBusinessResponse: (response) => {
           hookCalls += 1;
@@ -396,7 +389,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
         onError: (error) => {
           onErrorCalls += 1;
@@ -464,7 +456,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -508,7 +499,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
       let requestCount = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -543,7 +533,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
       let requestCount = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
           generateKey: () => 'force-same',
@@ -589,7 +578,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
       let attempts = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
         retryPolicy: {
           maxRetries: 1,
@@ -635,8 +623,7 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
         dedupePolicy: { enabled: true },
       });
 
@@ -688,7 +675,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
         retryPolicy: {
           maxRetries: 1,
@@ -734,18 +720,24 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
 
     it('refresh 失败后，各 joiner 的错误实例独立', async () => {
       const tokenStore = createTokenStore('old-access', 'old-refresh');
-      const onAuthFailure = vi.fn(async () => {});
+      const onExpired = vi.fn(async () => {});
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken: async () => {
-          const response = await axios.post('/auth/refresh', {
-            refreshToken: 'old-refresh',
-          });
-          return (response.data as { accessToken?: string }).accessToken ?? '';
-        },
-        onAuthFailure,
+        credential: createCredential({
+          store: tokenStore,
+          refresh: async () => {
+            const response = await axios.post('/auth/refresh', {
+              refreshToken: 'old-refresh',
+            });
+            return {
+              token: (response.data as { accessToken: string }).accessToken,
+              refreshToken: 'old-refresh',
+            };
+          },
+          onExpired,
+          isExpired: (error) => axios.isAxiosError(error) && error.response?.status === 401,
+        }),
         dedupePolicy: { enabled: true },
       });
 
@@ -765,7 +757,7 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
 
       expect(first.status).toBe('rejected');
       expect(second.status).toBe('rejected');
-      expect(onAuthFailure).toHaveBeenCalled();
+      expect(onExpired).toHaveBeenCalled();
       if (first.status !== 'rejected' || second.status !== 'rejected') {
         throw new Error('expected both rejected');
       }
@@ -785,7 +777,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
     it('微任务交错：先 settle 的消费者 mutate 后，后 settle 的消费者仍应看到干净拷贝', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -828,7 +819,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
       let requestCount = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -856,7 +846,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
     it('成功响应 data 为数组时，push/shift 不串扰', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -885,7 +874,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
           baseURL: '/api',
           validateStatus: () => true,
         },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -915,7 +903,6 @@ describe('createHttpClient / dedupe adversarial isolation', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
         onBusinessResponse: () => replaced,
       });
