@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `createCredential<T>` 使用 `store.read`、可选的 `store.write` 和 `refresh` 读写同一种业务对象。移除 `getToken`、`setToken`、`clearToken`；用 `resolve` 提取 token 和过期时间。主动清理及确认失效时调用 `store.write(null)`，纯 Cookie 改用 `clear` 回调。
+- `createHttpClient` 移除内置 token 管理、冷却配置及 `TokenRefreshManager` 导出。需要自动续期的服务共享 `Credential` 实例；没有凭据时不自动恢复。只有无请求体的 GET、HEAD、OPTIONS 会在鉴权失败后自动重放一次。
+- 独立 SSE 移除 `createAuthSession` 和 `getUsedToken`，统一通过 `credential` 恢复 GET 建连。续期失败仅通知订阅并关闭，不再触发 `transient` 重连。详见 [0.2.x / 0.3.x 迁移指南](./README.md#从-02x--03x-迁移)。
+
+### Added
+
+- `createCredential` 支持 `refreshBufferMs`，默认 `0`。读取进入窗口的凭据时等待续期完成，同一实例上的并发请求共享结果。
+
 ## [0.3.1] - 2026-12-15
 
 ### Changed

@@ -48,15 +48,14 @@ describe('SSE utils', () => {
     expect(getReconnectDelay(10)).toBe(30000);
   });
 
-  it('重连延迟按原因区分：eof/idle 用服务端提示，error/transient 只用退避', () => {
+  it('重连延迟按原因区分：eof/idle 用服务端提示，error 只用退避', () => {
     // eof 有提示 → 用提示
     expect(resolveReconnectDelay('eof', 0, 5000)).toBe(5000);
     // eof 无提示 → 退回退避
     expect(resolveReconnectDelay('eof', 2)).toBe(4000);
     // idle 同样用提示，且受 300s 上限约束
     expect(resolveReconnectDelay('idle', 0, 400_000)).toBe(300_000);
-    // error / transient 只用退避，忽略提示
+    // error 只用退避，忽略提示
     expect(resolveReconnectDelay('error', 0, 60_000)).toBe(1000);
-    expect(resolveReconnectDelay('transient', 3, 60_000)).toBe(8000);
   });
 });

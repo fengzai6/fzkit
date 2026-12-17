@@ -73,13 +73,18 @@ describe('credential transport', () => {
   ] as const;
 
   it('excludes legacy options from the credential branch', () => {
-    type Options = Extract<Parameters<typeof createHttpClient>[0], { credential: Credential }>;
-    expectTypeOf<Options[(typeof legacyKeys)[number]]>().toEqualTypeOf<undefined>();
+    type Options = Parameters<typeof createHttpClient>[0];
+    expectTypeOf<Extract<keyof Options, (typeof legacyKeys)[number]>>().toEqualTypeOf<never>();
   });
 
   it.each(legacyKeys)('rejects defined legacy option %s with a credential', (key) => {
     const { credential } = credentialFixture();
     expect(() => createHttpClient({ credential, [key]: 0 })).toThrow(/legacy/);
+    expect(() => createHttpClient({ axiosConfig: {}, [key]: 0 })).toThrow(/legacy/);
+  });
+
+  it('rejects the old standalone SSE refresh pipeline', () => {
+    expect(() => createSseClient({ createAuthSession: vi.fn() } as never)).toThrow(/credential/i);
   });
 
   it('reports SSE recovery errors only to the subscription without a handshake status', async () => {
@@ -139,7 +144,7 @@ describe('credential transport', () => {
 
   it('closes without another request when a credential is cleared during a delayed 401', async () => {
     const refresh = vi.fn(() => 'new');
-    const credential = createCredential({ getToken: () => 'old', refresh });
+    const credential = createCredential({ store: { read: () => 'old' }, refresh });
     const http = createHttpClient({ credential });
     queueCustomHandler(async () => {
       await credential.clear();
@@ -151,7 +156,7 @@ describe('credential transport', () => {
 
   it('shares one recovery across HTTP and SSE and respects custom headers', async () => {
     const refresh = vi.fn(() => 'fresh');
-    const credential = createCredential({ getToken: () => 'stale', refresh });
+    const credential = createCredential({ store: { read: () => 'stale' }, refresh });
     const http = createHttpClient({
       credential,
       accessTokenHeaderName: 'X-Token',
@@ -183,7 +188,7 @@ describe('credential transport', () => {
   });
 
   it('keeps auth on a network retry after recovery', async () => {
-    const credential = createCredential({ getToken: () => 'stale', refresh: () => 'fresh' });
+    const credential = createCredential({ store: { read: () => 'stale' }, refresh: () => 'fresh' });
     const http = createHttpClient({
       credential,
       retryPolicy: { maxRetries: 1, retryDelay: () => 0 },

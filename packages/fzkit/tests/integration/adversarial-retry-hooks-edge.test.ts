@@ -1,3 +1,4 @@
+import { createCredential } from '../../src/session';
 import axios, { AxiosError } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
@@ -39,10 +40,12 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        refreshAccessToken: async () => {
-          throw originalRefreshError;
-        },
+        credential: createCredential({
+          store: { read: async () => 'old' },
+          refresh: async () => {
+            throw originalRefreshError;
+          },
+        }),
         onError,
       });
 
@@ -80,7 +83,6 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onError,
       });
 
@@ -122,7 +124,7 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'tok',
+        credential: createCredential({ store: { read: async () => 'tok' }, refresh: () => null }),
         headersProvider: () => {
           providerCalls += 1;
           return { 'x-attempt': String(providerCalls) };
@@ -166,7 +168,6 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onError,
         retryPolicy: {
           maxRetries: 5,
@@ -209,7 +210,6 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onError,
         retryPolicy: {
           maxRetries: 2,
@@ -242,7 +242,6 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 1,
           retryDelay,
@@ -274,7 +273,6 @@ describe('adversarial / retry-hooks-edge', () => {
       // NaN 传给 setTimeout 在 Node 会告警/异常路径；契约期望：不永久挂起。
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 1,
           retryDelay: () => Number.NaN,
@@ -305,7 +303,6 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 10_000,
           shouldRetry,
@@ -327,56 +324,10 @@ describe('adversarial / retry-hooks-edge', () => {
     });
   });
 
-  describe('401 无 refresh 时 hooks 顺序', () => {
-    it('未启用 refresh 的 401：onAuthFailure 与 onError 都触发，且 onError type=request', async () => {
-      const order: string[] = [];
-      const onError = vi.fn();
-      const onAuthFailure = vi.fn(async (_error?: unknown) => {});
-
-      const http = createHttpClient({
-        axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        // 故意不传 refreshAccessToken
-        onError: async (error, context) => {
-          order.push(`onError:${context.type}`);
-          onError(error, context);
-        },
-        onAuthFailure: async (error) => {
-          order.push('onAuthFailure');
-          await onAuthFailure(error);
-        },
-      });
-
-      queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
-
-      await expect(http.get('/profile')).rejects.toMatchObject({
-        isAxiosError: true,
-        response: { status: 401 },
-      });
-
-      expect(onAuthFailure).toHaveBeenCalledTimes(1);
-      expect(onError).toHaveBeenCalledTimes(1);
-      expect(onError).toHaveBeenCalledWith(
-        expect.objectContaining({
-          isAxiosError: true,
-          response: expect.objectContaining({ status: 401 }),
-        }),
-        { type: 'request' }
-      );
-      // README 未写死顺序；这里记录实际顺序，作为文档补齐依据。
-      expect(order).toHaveLength(2);
-      expect(new Set(order)).toEqual(new Set(['onAuthFailure', 'onError:request']));
-      // 若顺序稳定，优先期望：先收尾登出，再对外暴露错误
-      // （若失败，说明文档需明确或实现顺序需固定）
-      expect(order).toEqual(['onAuthFailure', 'onError:request']);
-    });
-  });
-
   describe('onBusinessResponse 形态边界', () => {
     it('返回缺字段但看起来像 response 的对象时，不应替换原响应', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: () =>
           ({
             // 看起来像 response，但缺 statusText / headers / config
@@ -400,7 +351,6 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse,
         onError,
       });
@@ -421,7 +371,6 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onError,
         retryPolicy: {
           maxRetries: 2,
@@ -464,7 +413,6 @@ describe('adversarial / retry-hooks-edge', () => {
       let defaultAttempts = 0;
       const httpDefault = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 3,
           retryDelay: () => 0,
@@ -482,7 +430,6 @@ describe('adversarial / retry-hooks-edge', () => {
       let notFoundAttempts = 0;
       const http404 = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 3,
           retryDelay: () => 0,
@@ -503,7 +450,6 @@ describe('adversarial / retry-hooks-edge', () => {
       let attempt = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         retryPolicy: {
           maxRetries: 1,
           shouldRetry,
@@ -541,8 +487,10 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        refreshAccessToken,
+        credential: createCredential({
+          store: { read: async () => 'old' },
+          refresh: refreshAccessToken,
+        }),
         unauthorizedStatusCode: 498,
         retryPolicy: {
           maxRetries: 2,
@@ -572,8 +520,10 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        refreshAccessToken,
+        credential: createCredential({
+          store: { read: async () => 'old' },
+          refresh: refreshAccessToken,
+        }),
         unauthorizedStatusCode: 498,
         retryPolicy: {
           maxRetries: 1,
@@ -606,8 +556,10 @@ describe('adversarial / retry-hooks-edge', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'old',
-        refreshAccessToken,
+        credential: createCredential({
+          store: { read: async () => 'old' },
+          refresh: refreshAccessToken,
+        }),
         unauthorizedStatusCode: 498,
         onError,
         retryPolicy: {

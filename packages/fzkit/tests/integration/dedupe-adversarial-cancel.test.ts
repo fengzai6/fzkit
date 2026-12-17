@@ -15,7 +15,6 @@ describe('createHttpClient / dedupe adversarial cancel', () => {
   const createDedupeHttp = () =>
     createHttpClient({
       axiosConfig: { baseURL: '/api' },
-      getAccessToken: async () => '',
       dedupePolicy: { enabled: true },
     });
 
@@ -806,7 +805,6 @@ describe('createHttpClient / dedupe adversarial cancel', () => {
 
     const http = createHttpClient({
       axiosConfig: { baseURL: '/api' },
-      getAccessToken: async () => '',
       headersProvider: async () => {
         providerCalls += 1;
         await providerGate;

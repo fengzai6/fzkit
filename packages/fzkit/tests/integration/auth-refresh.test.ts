@@ -1,3 +1,4 @@
+import { createCredential } from '../../src/session';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
@@ -19,8 +20,7 @@ describe('createHttpClient / auth-refresh', () => {
       axiosConfig: {
         baseURL: '/api',
       },
-      getAccessToken: tokenStore.getAccessToken,
-      refreshAccessToken,
+      credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
     });
 
     queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
@@ -51,8 +51,10 @@ describe('createHttpClient / auth-refresh', () => {
     expect(second.data).toEqual({ ok: true });
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
     expect(tokenStore.getRefreshToken).toHaveBeenCalledTimes(1);
-    expect(tokenStore.setAccessToken).toHaveBeenCalledTimes(1);
-    expect(tokenStore.setRefreshToken).toHaveBeenCalledWith('new-refresh');
+    expect(tokenStore.write).toHaveBeenCalledExactlyOnceWith({
+      token: 'new-access',
+      refreshToken: 'new-refresh',
+    });
     expect(retriedAuthHeaders).toEqual(['Bearer new-access', 'Bearer new-access']);
   });
 
@@ -62,8 +64,7 @@ describe('createHttpClient / auth-refresh', () => {
 
     const http = createHttpClient({
       axiosConfig: { baseURL: '/api' },
-      getAccessToken: tokenStore.getAccessToken,
-      refreshAccessToken,
+      credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
       dedupePolicy: { enabled: true },
     });
 
@@ -88,34 +89,33 @@ describe('createHttpClient / auth-refresh', () => {
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
   });
 
-  it('refresh 失败时会触发一次 onAuthFailure 并返回登录过期错误', async () => {
+  it('refresh 失败时会触发一次 onExpired 并返回登录过期错误', async () => {
     const tokenStore = createTokenStore('old-access', 'old-refresh');
-    const onAuthFailure = vi.fn(async () => {
-      tokenStore.clearAuth();
-    });
+    const onExpired = vi.fn();
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
 
     const http = createHttpClient({
       axiosConfig: {
         baseURL: '/api',
       },
-      getAccessToken: tokenStore.getAccessToken,
-      onAuthFailure,
-      refreshAccessToken,
+      credential: createCredential({
+        store: tokenStore,
+        refresh: refreshAccessToken,
+        onExpired,
+        isExpired: (error) => axios.isAxiosError(error) && error.response?.status === 401,
+      }),
     });
 
     queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
     queueAxiosError({ status: 401, data: { message: 'refresh expired' } });
 
     await expect(http.get('/profile')).rejects.toMatchObject({
-      name: 'Error',
-      message: 'Refresh token is invalid or expired',
+      response: { status: 401, data: { message: 'refresh expired' } },
     });
 
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
-    expect(tokenStore.clearAuth).toHaveBeenCalledTimes(1);
-    expect(onAuthFailure).toHaveBeenCalledTimes(1);
-    expect(tokenStore.setAccessToken).not.toHaveBeenCalled();
+    expect(tokenStore.write).toHaveBeenCalledExactlyOnceWith(null);
+    expect(onExpired).toHaveBeenCalledTimes(1);
   });
 
   it('业务响应命中 accessToken 失效 code 时会刷新并重试', async () => {
@@ -125,8 +125,10 @@ describe('createHttpClient / auth-refresh', () => {
       axiosConfig: {
         baseURL: '/api',
       },
-      getAccessToken: tokenStore.getAccessToken,
-      refreshAccessToken: createRefreshAccessToken(tokenStore),
+      credential: createCredential({
+        store: tokenStore,
+        refresh: createRefreshAccessToken(tokenStore),
+      }),
       shouldRefreshByResponse: (response) => {
         const data = response.data as { code?: number };
         return data.code === 40101;
@@ -155,7 +157,7 @@ describe('createHttpClient / auth-refresh', () => {
     const response = await http.get('/profile');
 
     expect(response.data).toEqual({ ok: true });
-    expect(tokenStore.setAccessToken).toHaveBeenCalledTimes(1);
+    expect(tokenStore.write).toHaveBeenCalledTimes(1);
     expect(retriedAuthorization).toBe('Bearer new-access');
   });
 
@@ -167,8 +169,7 @@ describe('createHttpClient / auth-refresh', () => {
       axiosConfig: {
         baseURL: '/api',
       },
-      getAccessToken: tokenStore.getAccessToken,
-      refreshAccessToken,
+      credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
     });
 
     queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
@@ -188,36 +189,14 @@ describe('createHttpClient / auth-refresh', () => {
 
     expect(response.data).toEqual({ ok: true });
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
-    expect(tokenStore.setAccessToken).toHaveBeenCalledWith('new-access');
-    expect(tokenStore.setRefreshToken).toHaveBeenCalledWith('');
-  });
-
-  it('未启用刷新时，401 会触发 onAuthFailure 且不会读取 refreshToken', async () => {
-    const onAuthFailure = vi.fn(async () => {});
-    const tokenStore = createTokenStore('old-access', 'old-refresh');
-
-    const http = createHttpClient({
-      axiosConfig: {
-        baseURL: '/api',
-      },
-      getAccessToken: tokenStore.getAccessToken,
-      onAuthFailure,
+    expect(tokenStore.write).toHaveBeenCalledExactlyOnceWith({
+      token: 'new-access',
+      refreshToken: '',
     });
-
-    queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
-
-    await expect(http.get('/profile')).rejects.toMatchObject({
-      isAxiosError: true,
-      message: 'Request failed',
-      response: { status: 401 },
-    });
-
-    expect(onAuthFailure).toHaveBeenCalledTimes(1);
-    expect(tokenStore.getRefreshToken).not.toHaveBeenCalled();
   });
 
   it('重试后的请求再次返回 401 时只失败该请求，不退出登录', async () => {
-    const onAuthFailure = vi.fn(async () => {});
+    const onExpired = vi.fn(async () => {});
     const tokenStore = createTokenStore('old-access', 'old-refresh');
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
 
@@ -225,9 +204,7 @@ describe('createHttpClient / auth-refresh', () => {
       axiosConfig: {
         baseURL: '/api',
       },
-      getAccessToken: tokenStore.getAccessToken,
-      onAuthFailure,
-      refreshAccessToken,
+      credential: createCredential({ store: tokenStore, refresh: refreshAccessToken, onExpired }),
     });
 
     queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
@@ -245,32 +222,27 @@ describe('createHttpClient / auth-refresh', () => {
     });
 
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
-    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(onExpired).not.toHaveBeenCalled();
   });
 
-  it('共享 TokenRefreshManager 时，永久 401 的服务不会拖垮正常服务，也不会无限 refresh', async () => {
+  it('共享 Credential 时，永久 401 的服务不会拖垮正常服务，也不会无限 refresh', async () => {
     const tokenStore = createTokenStore('old-access', 'old-refresh');
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
-    const onAuthFailure = vi.fn(async () => {});
-    const { TokenRefreshManager } = await import('../../src/http-client/token-refresh-manager');
-    const sharedManager = new TokenRefreshManager(15000);
+    const onExpired = vi.fn(async () => {});
 
+    const credential = createCredential({
+      store: tokenStore,
+      refresh: refreshAccessToken,
+      onExpired,
+    });
     const rejectedHttp = createHttpClient({
       axiosConfig: { baseURL: '/rejected' },
-      getAccessToken: tokenStore.getAccessToken,
-      refreshAccessToken,
-      refreshManager: sharedManager,
-      refreshScopeKey: 'test-auth-scope',
-      onAuthFailure,
+      credential,
     });
 
     const healthyHttp = createHttpClient({
       axiosConfig: { baseURL: '/healthy' },
-      getAccessToken: tokenStore.getAccessToken,
-      refreshAccessToken,
-      refreshManager: sharedManager,
-      refreshScopeKey: 'test-auth-scope',
-      onAuthFailure,
+      credential,
     });
 
     // 永久拒绝服务：首次 401 -> refresh -> 重试仍 401
@@ -286,7 +258,6 @@ describe('createHttpClient / auth-refresh', () => {
       response: { status: 401, data: { message: 'service still rejects' } },
     });
 
-    // 冷却期内该服务再次用最新 token 401：允许绕过冷却再刷新一次，重试仍 401 后失败
     queueAxiosError({ status: 401, data: { message: 'service rejects again' } });
     queueResponse({
       status: 200,
@@ -299,7 +270,7 @@ describe('createHttpClient / auth-refresh', () => {
       response: { status: 401, data: { message: 'service rejects newer token' } },
     });
 
-    // 正常服务在共享 manager 下仍可工作，且不触发登出
+    // 正常服务在共享 Credential 下仍可工作，且不触发登出
     queueCustomHandler(async (config) => ({
       status: 200,
       data: { ok: true, auth: getHeader(config.headers, 'Authorization') },
@@ -310,29 +281,22 @@ describe('createHttpClient / auth-refresh', () => {
 
     expect(healthy.data).toEqual({ ok: true, auth: 'Bearer newer-access' });
     expect(refreshAccessToken).toHaveBeenCalledTimes(2);
-    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(onExpired).not.toHaveBeenCalled();
   });
 
-  it('多个客户端共享 TokenRefreshManager 时只刷新一次', async () => {
+  it('多个客户端共享 Credential 时只刷新一次', async () => {
     const tokenStore = createTokenStore('old-access', 'old-refresh');
     const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
-    const { TokenRefreshManager } = await import('../../src/http-client/token-refresh-manager');
-    const sharedManager = new TokenRefreshManager(15000);
 
+    const credential = createCredential({ store: tokenStore, refresh: refreshAccessToken });
     const http1 = createHttpClient({
       axiosConfig: { baseURL: '/api1' },
-      getAccessToken: tokenStore.getAccessToken,
-      refreshAccessToken,
-      refreshManager: sharedManager,
-      refreshScopeKey: 'test-auth-scope',
+      credential,
     });
 
     const http2 = createHttpClient({
       axiosConfig: { baseURL: '/api2' },
-      getAccessToken: tokenStore.getAccessToken,
-      refreshAccessToken,
-      refreshManager: sharedManager,
-      refreshScopeKey: 'test-auth-scope',
+      credential,
     });
 
     queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
@@ -357,19 +321,21 @@ describe('createHttpClient / auth-refresh', () => {
     expect(result1.data).toEqual({ ok: true });
     expect(result2.data).toEqual({ ok: true });
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
-    expect(tokenStore.setAccessToken).toHaveBeenCalledTimes(1);
+    expect(tokenStore.write).toHaveBeenCalledTimes(1);
   });
 
   it('显式 Authorization 命中 shouldRefreshByResponse：不 refresh、不注入 store token', async () => {
     const refreshAccessToken = vi.fn(async () => 'from-refresh');
-    const onAuthFailure = vi.fn(async () => {});
+    const onExpired = vi.fn(async () => {});
     const seenAuth: string[] = [];
 
     const http = createHttpClient({
       axiosConfig: { baseURL: '/api' },
-      getAccessToken: async () => 'store-token',
-      refreshAccessToken,
-      onAuthFailure,
+      credential: createCredential({
+        store: { read: async () => 'store-token' },
+        refresh: refreshAccessToken,
+        onExpired,
+      }),
       shouldRefreshByResponse: (response) => {
         const data = response.data as { code?: number };
         return data.code === 40101;
@@ -395,7 +361,7 @@ describe('createHttpClient / auth-refresh', () => {
 
     expect(response.data).toEqual({ code: 40101, message: 'business expired' });
     expect(refreshAccessToken).not.toHaveBeenCalled();
-    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(onExpired).not.toHaveBeenCalled();
     expect(seenAuth).toEqual(['Bearer third-party']);
   });
 
@@ -406,8 +372,10 @@ describe('createHttpClient / auth-refresh', () => {
 
     const http = createHttpClient({
       axiosConfig: { baseURL: '/api' },
-      getAccessToken,
-      refreshAccessToken,
+      credential: createCredential({
+        store: { read: getAccessToken },
+        refresh: refreshAccessToken,
+      }),
       accessTokenHeaderName: 'X-Access-Token',
       accessTokenPrefix: 'Token',
       shouldRefreshByResponse: () => true,
@@ -428,22 +396,23 @@ describe('createHttpClient / auth-refresh', () => {
     expect(seen).toEqual(['Token third-party']);
   });
 
-  it('显式 Authorization 遇 401：不 refresh、不注入 store token、不 onAuthFailure', async () => {
+  it('显式 Authorization 遇 401：不 refresh、不注入 store token、不 onExpired', async () => {
     let accessToken = 'store-v1';
     const getAccessToken = vi.fn(async () => accessToken);
     const refreshAccessToken = vi.fn(async () => {
       accessToken = 'store-from-refresh';
       return accessToken;
     });
-    const onAuthFailure = vi.fn(async () => {});
+    const onExpired = vi.fn(async () => {});
     const seenAuth: string[] = [];
 
     const http = createHttpClient({
       axiosConfig: { baseURL: '/api' },
-      getAccessToken,
-      refreshAccessToken,
-      onAuthFailure,
-      refreshCooldownMs: 0,
+      credential: createCredential({
+        store: { read: getAccessToken },
+        refresh: refreshAccessToken,
+        onExpired,
+      }),
     });
 
     queueCustomHandler(async (config) => {
@@ -473,20 +442,22 @@ describe('createHttpClient / auth-refresh', () => {
 
     expect(err?.response?.status).toBe(401);
     expect(refreshAccessToken).not.toHaveBeenCalled();
-    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(onExpired).not.toHaveBeenCalled();
     expect(seenAuth).toEqual(['Bearer explicit-old']);
   });
 
-  it('显式空 Authorization 遇 401：不 refresh、不 onAuthFailure', async () => {
+  it('显式空 Authorization 遇 401：不 refresh、不 onExpired', async () => {
     const refreshAccessToken = vi.fn(async () => 'new-access');
-    const onAuthFailure = vi.fn(async () => {});
+    const onExpired = vi.fn(async () => {});
     const seenAuth: string[] = [];
 
     const http = createHttpClient({
       axiosConfig: { baseURL: '/api' },
-      getAccessToken: async () => 'store-token',
-      refreshAccessToken,
-      onAuthFailure,
+      credential: createCredential({
+        store: { read: async () => 'store-token' },
+        refresh: refreshAccessToken,
+        onExpired,
+      }),
     });
 
     queueCustomHandler(async (config) => {
@@ -507,50 +478,34 @@ describe('createHttpClient / auth-refresh', () => {
 
     expect(err?.response?.status).toBe(401);
     expect(refreshAccessToken).not.toHaveBeenCalled();
-    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(onExpired).not.toHaveBeenCalled();
     expect(seenAuth).toEqual(['']);
   });
 
-  it('未启用 refresh 时，显式 Authorization 401 不 onAuthFailure', async () => {
-    const onAuthFailure = vi.fn(async () => {});
-    const http = createHttpClient({
-      axiosConfig: { baseURL: '/api' },
-      getAccessToken: async () => 'store-token',
-      onAuthFailure,
-    });
-
-    queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
-
-    await expect(
-      http.get('/partner', {
-        headers: { Authorization: 'Bearer third-party' },
-      })
-    ).rejects.toMatchObject({ response: { status: 401 } });
-    expect(onAuthFailure).not.toHaveBeenCalled();
-  });
-
-  it('headersProvider 返回 Authorization 被忽略后，主会话 401 仍可 store 直重试', async () => {
+  it('headersProvider 返回 Authorization 被忽略，迟到的 401 复用更新的快照', async () => {
     let accessToken = 'old-access';
     const getAccessToken = vi.fn(async () => accessToken);
     const refreshAccessToken = vi.fn(async () => {
-      accessToken = 'from-refresh';
+      accessToken = 'new-access';
       return accessToken;
     });
-    const onAuthFailure = vi.fn(async () => {});
+    const onExpired = vi.fn(async () => {});
     const seenAuth: string[] = [];
 
+    const credential = createCredential({
+      store: { read: getAccessToken },
+      refresh: refreshAccessToken,
+      onExpired,
+    });
     const http = createHttpClient({
       axiosConfig: { baseURL: '/api' },
-      getAccessToken,
-      refreshAccessToken,
-      onAuthFailure,
-      refreshCooldownMs: 0,
+      credential,
       headersProvider: async () => ({ Authorization: 'Bearer provider-old' }),
     });
 
     queueCustomHandler(async (config) => {
       seenAuth.push(getHeader(config.headers, 'Authorization') ?? '');
-      accessToken = 'new-access';
+      await credential.refresh();
       throw { status: 401, data: { message: 'provider ignored' } };
     });
     queueCustomHandler(async (config) => {
@@ -563,14 +518,14 @@ describe('createHttpClient / auth-refresh', () => {
     });
 
     const response = await http.get('/profile');
-    expect(refreshAccessToken).not.toHaveBeenCalled();
-    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(refreshAccessToken).toHaveBeenCalledOnce();
+    expect(onExpired).not.toHaveBeenCalled();
     expect(seenAuth).toEqual(['Bearer old-access', 'Bearer new-access']);
     expect(response.data).toEqual({ ok: true, auth: 'Bearer new-access' });
   });
 
-  it('主会话无 token 且启用 refresh：先 refresh，失败才 onAuthFailure', async () => {
-    const onAuthFailure = vi.fn(async () => {});
+  it('主会话无 token 且启用 refresh：先 refresh，失败才 onExpired', async () => {
+    const onExpired = vi.fn(async () => {});
     let accessToken = '';
     const refreshAccessToken = vi.fn(async () => {
       accessToken = 'refreshed-access';
@@ -580,9 +535,11 @@ describe('createHttpClient / auth-refresh', () => {
 
     const http = createHttpClient({
       axiosConfig: { baseURL: '/api' },
-      getAccessToken: async () => accessToken,
-      refreshAccessToken,
-      onAuthFailure,
+      credential: createCredential({
+        store: { read: async () => accessToken },
+        refresh: refreshAccessToken,
+        onExpired,
+      }),
     });
 
     queueCustomHandler(async (config) => {
@@ -600,7 +557,7 @@ describe('createHttpClient / auth-refresh', () => {
 
     const response = await http.get('/profile');
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
-    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(onExpired).not.toHaveBeenCalled();
     expect(seenAuth).toEqual(['', 'Bearer refreshed-access']);
     expect(response.data).toEqual({ ok: true, auth: 'Bearer refreshed-access' });
   });

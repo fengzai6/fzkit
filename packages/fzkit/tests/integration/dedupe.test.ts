@@ -1,3 +1,4 @@
+import { createCredential } from '../../src/session';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
@@ -17,7 +18,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -47,7 +47,6 @@ describe('createHttpClient / dedupe', () => {
       let keyCalls = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
           generateKey: (config) => {
@@ -84,7 +83,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -112,7 +110,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -139,7 +136,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -169,7 +165,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
       });
 
       queueCustomHandler(async (config) => {
@@ -192,7 +187,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
       });
 
       queueCustomHandler(async (config) => {
@@ -214,7 +208,6 @@ describe('createHttpClient / dedupe', () => {
     it('合并后的请求会传递相同的响应数据', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -241,7 +234,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -271,7 +263,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
           generateKey: () => 'fixed-key',
@@ -295,7 +286,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -326,8 +316,7 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken }),
         dedupePolicy: {
           enabled: true,
         },
@@ -365,7 +354,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -399,7 +387,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -443,7 +430,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -469,7 +455,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -499,7 +484,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -522,7 +506,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -550,13 +533,11 @@ describe('createHttpClient / dedupe', () => {
     it('并发 401 + dedupe 时两条链路都会 refresh 重试，不会假 loginExpired', async () => {
       const tokenStore = createTokenStore('old-access', 'old-refresh');
       const refreshAccessToken = vi.fn(createRefreshAccessToken(tokenStore));
-      const onAuthFailure = vi.fn(async () => {});
+      const onExpired = vi.fn(async () => {});
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
-        onAuthFailure,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken, onExpired }),
         dedupePolicy: {
           enabled: true,
         },
@@ -598,7 +579,7 @@ describe('createHttpClient / dedupe', () => {
         }),
       ]);
       expect(refreshAccessToken).toHaveBeenCalledTimes(1);
-      expect(onAuthFailure).not.toHaveBeenCalled();
+      expect(onExpired).not.toHaveBeenCalled();
     });
 
     it('并发 5xx + dedupe + 重试时两边都能重试成功', async () => {
@@ -606,7 +587,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -650,7 +630,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -700,7 +679,6 @@ describe('createHttpClient / dedupe', () => {
       const sharedCause = { tag: 'boom' };
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -746,7 +724,6 @@ describe('createHttpClient / dedupe', () => {
             },
           ],
         },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -772,7 +749,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         headersProvider: async () => {
           const tenant = tenants[tenantIndex] ?? 'tenant-fallback';
           tenantIndex += 1;
@@ -812,7 +788,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         headersProvider: async () => ({ 'x-tenant-id': 'tenant-a' }),
         dedupePolicy: {
           enabled: true,
@@ -838,7 +813,6 @@ describe('createHttpClient / dedupe', () => {
     it('合并成功后各自拿到独立的 data 深拷贝', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -867,7 +841,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -919,7 +892,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -951,7 +923,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -993,7 +964,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: {
           enabled: true,
         },
@@ -1027,7 +997,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1078,7 +1047,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1122,7 +1090,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1175,7 +1142,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1225,7 +1191,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1265,7 +1230,6 @@ describe('createHttpClient / dedupe', () => {
       let requestCount = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1289,7 +1253,6 @@ describe('createHttpClient / dedupe', () => {
       let call = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         headersProvider: async () => {
           call += 1;
           return call === 1
@@ -1314,7 +1277,6 @@ describe('createHttpClient / dedupe', () => {
       let requestCount = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         headersProvider: async () => ({ 'x-tenant-id': 't1' }),
         dedupePolicy: { enabled: true },
       });
@@ -1345,7 +1307,6 @@ describe('createHttpClient / dedupe', () => {
     it('不可 structuredClone 的 data 会回退浅拷贝且不抛错', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1375,7 +1336,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1416,7 +1376,6 @@ describe('createHttpClient / dedupe', () => {
       let requestCount = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1445,7 +1404,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1475,7 +1433,6 @@ describe('createHttpClient / dedupe', () => {
     it('AxiosError 合并失败时，各消费者拿到独立 config 的错误实例', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1515,7 +1472,6 @@ describe('createHttpClient / dedupe', () => {
       let requestCount = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1542,7 +1498,6 @@ describe('createHttpClient / dedupe', () => {
       let requestCount = 0;
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1575,7 +1530,6 @@ describe('createHttpClient / dedupe', () => {
     it('params 循环引用会在 axios 合并 config 阶段直接炸（非 dedupe 独有）', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1598,7 +1552,6 @@ describe('createHttpClient / dedupe', () => {
     it('合并 AxiosError 时 response.data 也会深拷贝隔离', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1638,7 +1591,6 @@ describe('createHttpClient / dedupe', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1683,7 +1635,6 @@ describe('createHttpClient / dedupe', () => {
       let seen: Array<string | undefined> = [];
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1707,7 +1658,6 @@ describe('createHttpClient / dedupe', () => {
     it('成功后取消不应再触发未处理 rejection', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         dedupePolicy: { enabled: true },
       });
 
@@ -1727,25 +1677,25 @@ describe('createHttpClient / dedupe', () => {
   });
 
   describe('dedupe 鉴权身份隔离', () => {
-    it('不同 store token 的同 URL GET 不合并', async () => {
-      let tokenCall = 0;
+    it('续期前后不同凭据版本的同 URL GET 不合并', async () => {
+      const credential = createCredential({
+        store: { read: () => 'token-a' },
+        refresh: () => 'token-b',
+      });
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => {
-          tokenCall += 1;
-          if (tokenCall === 1) {
-            // 卡住第一次 prepare，确保第二次以不同 token 进入 dedupe key
-            await new Promise((resolve) => setTimeout(resolve, 30));
-            return 'token-a';
-          }
-          return 'token-b';
-        },
+        credential,
         dedupePolicy: { enabled: true },
       });
 
+      let started!: () => void;
+      const sending = new Promise<void>((resolve) => {
+        started = resolve;
+      });
       const auths: string[] = [];
       queueCustomHandler(async (config) => {
         auths.push(getHeader(config.headers, 'Authorization') ?? '');
+        started();
         await new Promise((resolve) => setTimeout(resolve, 30));
         return {
           status: 200,
@@ -1763,7 +1713,8 @@ describe('createHttpClient / dedupe', () => {
       });
 
       const firstPromise = http.get('/profile');
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await sending;
+      await credential.refresh();
       const secondPromise = http.get('/profile');
       const [first, second] = await Promise.all([firstPromise, secondPromise]);
 
@@ -1776,7 +1727,10 @@ describe('createHttpClient / dedupe', () => {
     it('显式 Authorization 与主会话 token 的同 URL GET 不合并', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'store-token',
+        credential: createCredential({
+          store: { read: async () => 'store-token' },
+          refresh: () => null,
+        }),
         dedupePolicy: { enabled: true },
       });
 
@@ -1815,7 +1769,10 @@ describe('createHttpClient / dedupe', () => {
     it('显式空 Authorization 与主会话 token 的同 URL GET 不合并', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => 'store-token',
+        credential: createCredential({
+          store: { read: async () => 'store-token' },
+          refresh: () => null,
+        }),
         dedupePolicy: { enabled: true },
       });
 

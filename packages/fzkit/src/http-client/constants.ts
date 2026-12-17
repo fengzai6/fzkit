@@ -3,37 +3,16 @@
  *
  * @internal
  */
-/** Default error messages */
-export const DEFAULT_MESSAGES = {
-  refreshTokenExpired: 'Refresh token is invalid or expired',
-  loginExpired: 'Login session has expired',
-  refreshDisabled: 'Refresh token flow is not enabled',
-} as const;
-
 /** Default auth header settings */
 export const DEFAULT_AUTH_HEADER = {
   name: 'Authorization',
   prefix: 'Bearer',
 } as const;
 
-export const SESSION_RECOVERY_RESULT = {
-  retry: 'retry',
-  reject: 'reject',
-  loginExpired: 'login-expired',
-  authFailure: 'auth-failure',
-  transientFailure: 'transient-failure',
-} as const;
-
 export const DEDUPE_AUTH_FINGERPRINT = {
   none: '__none__',
   empty: '__empty__',
 } as const;
-
-/** Default proactive refresh buffer (ms) */
-export const DEFAULT_REFRESH_BUFFER_MS = 0;
-
-/** Default refresh cooldown (ms) */
-export const DEFAULT_COOLDOWN_MS = 15_000;
 
 /** Default client request timeout (ms) */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;

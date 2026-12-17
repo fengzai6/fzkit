@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ROOT_RUNTIME_EXPORTS = ['createHttpClient'];
-const HTTP_CLIENT_RUNTIME_EXPORTS = ['SseError', 'TokenRefreshManager', 'createHttpClient'];
+const HTTP_CLIENT_RUNTIME_EXPORTS = ['SseError', 'createHttpClient'];
 const SSE_RUNTIME_EXPORTS = ['SseError', 'createSseClient'];
 const SESSION_RUNTIME_EXPORTS = ['createCredential', 'createSession'];
 const REQUIRED_FILES = [
@@ -42,8 +42,15 @@ function checkStandaloneSession(dir, archive) {
   execFileSync('tar', ['-xzf', archive, '--strip-components=1', '-C', packageDir]);
   const consumer = [
     "import { createCredential, createSession } from 'fzkit/session';",
-    "const shared = createCredential({ getToken: () => 'old', refresh: () => 'new' });",
-    'const session = createSession({ credentials: { shared } });',
+    "const shared = createCredential({ store: { read: () => 'old' }, refresh: () => 'new' });",
+    'type Login = { accessToken: string; expiresAt: number };',
+    'let stored: Login | null = null;',
+    'const service = createCredential<Login>({',
+    '  store: { read: () => stored, write: value => { stored = value; } },',
+    '  refresh: async () => stored, refreshBufferMs: 60000,',
+    '  resolve: value => ({ token: value.accessToken, expiresAt: value.expiresAt }),',
+    '});',
+    'const session = createSession({ credentials: { shared, service } });',
     'void session.credentials.shared.getCredential();',
   ].join('\n');
   for (const ext of ['cts', 'mts']) {

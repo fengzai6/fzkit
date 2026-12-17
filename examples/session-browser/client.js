@@ -19,14 +19,17 @@ function start(failReports) {
   let reports;
   const controller = new AbortController();
   function credential(name) {
-    let token = `${name}0`;
+    let stored = { accessToken: `${name}0`, service: name };
     let count = 0;
     return createCredential({
-      getToken: () => token,
-      setToken: (value) => {
-        token = value;
-        if (value === null) log(`${name} 本地凭据已清除`);
+      store: {
+        read: () => stored,
+        write(value) {
+          stored = value;
+          if (stored === null) log(`${name} 本地凭据已清除`);
+        },
       },
+      resolve: (value) => ({ token: value.accessToken }),
       async refresh() {
         log(`${name} 第 ${++count} 次续期`);
         // 不通过绑定了本凭据的客户端刷新。
@@ -37,7 +40,7 @@ function start(failReports) {
         });
         if (response.status === 401) return null;
         if (!response.ok) throw new Error(`续期失败：HTTP ${response.status}`);
-        return response.text();
+        return { accessToken: await response.text(), service: name };
       },
       onExpired: () => log(name === 'B' ? '报表凭据已失效' : '订单与通知凭据已失效'),
     });

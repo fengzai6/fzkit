@@ -4,6 +4,7 @@ import axios, {
   type InternalAxiosRequestConfig,
 } from 'axios';
 import type { Credential } from '../session';
+import { canReplay } from '../http-client/utils/can-replay';
 
 // 新版 Axios 的 fetch adapter 按请求读取 env，公开类型仍只声明了首个参数。
 const resolveAdapter: (
@@ -60,10 +61,7 @@ export function attachAxiosSession(instance: AxiosInstance, credential: Credenti
       const snapshot = await credential.getCredential();
       checkCanceled(request);
       if (snapshot.token) request.headers.set('Authorization', `Bearer ${snapshot.token}`);
-      const method = request.method?.toLowerCase() ?? '';
-      if (request.data != null || !['get', 'head', 'options'].includes(method)) {
-        return send(request);
-      }
+      if (!canReplay(request)) return send(request);
 
       try {
         const response = await send(request);

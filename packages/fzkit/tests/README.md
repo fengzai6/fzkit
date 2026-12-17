@@ -1,4 +1,4 @@
-# `fzkit/http-client` 测试说明
+# fzkit 测试说明
 
 本目录按 **unit / integration** 分层组织测试。用户文档见上级 [`README.md`](../README.md)。
 
@@ -28,6 +28,7 @@ tests/
 │   ├── error.test.ts
 │   ├── refresh.test.ts
 │   ├── retry-policy.test.ts
+│   ├── session-core.test.ts
 │   ├── sse-utils.test.ts
 │   └── token.test.ts
 ├── integration/          # createHttpClient 行为编排
@@ -38,7 +39,8 @@ tests/
 │   ├── dedupe.test.ts
 │   ├── hooks.test.ts
 │   ├── edge-cases.test.ts
-│   ├── cooldown.test.ts
+│   ├── credential-transport.test.ts
+│   ├── axios-adapter.test.ts
 │   ├── proactive-refresh.test.ts
 │   └── sse.test.ts       # SSE 订阅生命周期 / 鉴权恢复 / 重连策略（fetch mock）
 ├── test-utils/
@@ -56,28 +58,30 @@ tests/
 
 ## 集成测试按主题拆分
 
-| 文件                        | 覆盖主题                                                    |
-| --------------------------- | ----------------------------------------------------------- |
-| `core.test.ts`              | axiosConfig 透传、token 注入、基础错误透传                  |
-| `auth-refresh.test.ts`      | 401/业务失效刷新、并发刷新合并、共享 manager、未启用刷新    |
-| `headers-provider.test.ts`  | 动态 headers 注入与覆盖规则                                 |
-| `retry.test.ts`             | 通用 retryPolicy，以及 401 优先于通用重试                   |
-| `dedupe.test.ts`            | in-flight GET 合并、请求级开关、与 refresh/retry 交互       |
-| `hooks.test.ts`             | `onError` / `onBusinessResponse`                            |
-| `edge-cases.test.ts`        | skipRefresh、空 token、refresh 失败语义、回调错误透传等边界 |
-| `cooldown.test.ts`          | refresh 冷却窗口与时间边界                                  |
-| `proactive-refresh.test.ts` | `expiresAt` 驱动的主动刷新                                  |
-| `sse.test.ts`               | SSE 建连/重连/超时/鉴权恢复/回调契约/URL 与 params 语义     |
+| 文件                           | 覆盖主题                                                    |
+| ------------------------------ | ----------------------------------------------------------- |
+| `core.test.ts`                 | axiosConfig 透传、token 注入、基础错误透传                  |
+| `auth-refresh.test.ts`         | 401/业务失效、并发与迟到请求、共享凭据和显式身份隔离        |
+| `headers-provider.test.ts`     | 动态 headers 注入与覆盖规则                                 |
+| `retry.test.ts`                | 通用 retryPolicy，以及 401 优先于通用重试                   |
+| `dedupe.test.ts`               | in-flight GET 合并、请求级开关、与 refresh/retry 交互       |
+| `hooks.test.ts`                | `onError` / `onBusinessResponse`                            |
+| `edge-cases.test.ts`           | skipRefresh、空 token、refresh 失败语义、回调错误透传等边界 |
+| `credential-transport.test.ts` | 跨协议恢复、Cookie 版本隔离、请求重放范围和旧配置拒绝       |
+| `axios-adapter.test.ts`        | 挂载与移除、取消、服务地址和鉴权重放                        |
+| `proactive-refresh.test.ts`    | 提前刷新窗口、短期凭据、业务重试隔离与跨协议写回            |
+| `sse.test.ts`                  | SSE 建连/重连/超时/鉴权恢复/回调契约/URL 与 params 语义     |
 
 ## 单元测试
 
 | 文件                   | 覆盖主题                                                          |
 | ---------------------- | ----------------------------------------------------------------- |
 | `error.test.ts`        | `normalizeError` / `invokeOnError`                                |
-| `refresh.test.ts`      | `shouldSkipRefresh` / `defaultIsRefreshFailure`                   |
+| `refresh.test.ts`      | 请求路径匹配和跳过响应恢复                                        |
+| `session-core.test.ts` | 完整对象写回、快照身份、失效通知和退出竞态                        |
 | `retry-policy.test.ts` | `defaultShouldRetry` / `defaultRetryDelay` / `resolveRetryPolicy` |
 | `sse-utils.test.ts`    | SSE URL 拼接（axios 语义）/ headers 合并 / 重连延迟计算           |
-| `token.test.ts`        | `formatAccessToken` / `normalizeTokenResult`                      |
+| `token.test.ts`        | 鉴权头格式、动态请求头过滤和合并指纹                              |
 
 ## 维护约定
 

@@ -1,8 +1,6 @@
 import type { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { Credential } from '../../session';
-import type { TokenRefreshManager } from '../token-refresh-manager';
-import type { BusinessResponseResult, ErrorContext, ErrorMessages } from './common';
-import type { AccessTokenResult } from './token';
+import type { BusinessResponseResult, ErrorContext } from './common';
 import type { AxiosInstance } from 'axios';
 import type { SseOptions, SseSubscription } from '../sse/types';
 import type {
@@ -78,70 +76,9 @@ export interface RetryPolicy {
   retryDelay?: (retryCount: number) => number;
 }
 
-/**
- * refresh 冷却配置：二选一，不可同时传。
- * - 仅传 refreshCooldownMs：工厂内部创建 TokenRefreshManager
- * - 传 refreshManager + refreshScopeKey：使用外部共享 manager（冷却由其构造参数决定）
- */
-type HttpClientRefreshControl =
-  | {
-      /**
-       * 刷新 token 后的冷却期（毫秒）。
-       * 冷却期内，使用旧 token 发出的请求收到 401 时会跳过刷新，直接使用新 token 重试。
-       * 若请求已经使用最近一次刷新得到的 token 仍 401，可绕过当前冷却再刷新一次；
-       * 绕过刷新后的 token 在同一冷却窗口内仍 401 时，不会继续强制刷新。
-       * 默认 15000（15 秒）。
-       *
-       * 与 `refreshManager` 互斥；传外部 manager 时请在 `new TokenRefreshManager(ms)` 中配置冷却。
-       */
-      refreshCooldownMs?: number;
-      refreshManager?: never;
-      refreshScopeKey?: never;
-    }
-  | {
-      refreshCooldownMs?: never;
-      /**
-       * 外部传入的 TokenRefreshManager 实例。
-       * 用于多个客户端共享同一鉴权域的 refresh / 冷却状态。
-       * 不传则自动创建独立实例。
-       *
-       * 与 `refreshCooldownMs` 互斥；外部 manager 的 cooldown 由构造参数决定。
-       *
-       * 共享 manager 时（同一鉴权域，勿跨 tenant/token 源）：
-       * - 一次合并 refresh 事务的鉴权失败只会触发一次 onAuthFailure
-       * - 使用发起该次 refresh 的 client 回调
-       * - 共享 client 必须使用同一 token 数据源与等价 logout 行为
-       * - 所有共享 client 必须传入相同的 refreshScopeKey
-       */
-      refreshManager: TokenRefreshManager;
-      /**
-       * 共享 manager 所属的鉴权域标识。
-       * 同一 manager 的所有 client 必须使用严格相等的 key。
-       */
-      refreshScopeKey: string | symbol;
-    };
-
-/**
- * 创建 HTTP 客户端时可传入的配置。
- *
- * @typeParam T - getAccessToken / refreshAccessToken 的统一返回类型，
- *   默认为 `AccessTokenResult`。当 T 为 `AccessTokenDetail` 时启用主动刷新。
- */
-type LegacyHttpClientOptions<T extends AccessTokenResult> = {
-  /**
-   * 透传给 axios.create 的初始化配置。
-   */
-  axiosConfig: AxiosRequestConfig;
-
-  // ---- Token ----
-
-  /**
-   * 获取当前 access token。
-   *
-   * 返回 `string` 时仅注入 token，不做主动刷新判断。
-   * 返回 `AccessTokenDetail` 时，会在 token 即将过期前主动触发刷新。
-   */
-  getAccessToken: () => T | Promise<T>;
+export type HttpClientOptions = {
+  axiosConfig?: AxiosRequestConfig;
+  credential?: Credential;
 
   /**
    * access token 注入到请求头时使用的字段名。
@@ -150,7 +87,7 @@ type LegacyHttpClientOptions<T extends AccessTokenResult> = {
    * 判定/注入/显式鉴权都按该字段名（axios header 大小写不敏感）：
    * - 请求级显式传入该 header（含空串）→ 工厂不覆盖，401 / shouldRefreshByResponse 不走主会话恢复
    * - `headersProvider` 返回同名 header → 静默忽略
-   * - 未显式传入时，由 `getAccessToken` / refresh 写回注入
+   * - 未显式传入时，由 `credential` 注入
    */
   accessTokenHeaderName?: string;
 
@@ -159,19 +96,6 @@ type LegacyHttpClientOptions<T extends AccessTokenResult> = {
    * 默认 `Bearer`。
    */
   accessTokenPrefix?: string;
-
-  // ---- Auth failure ----
-
-  /**
-   * 刷新失败判定的业务 code 列表。
-   *
-   * 仅用于 `defaultIsRefreshFailure`：当 refresh 请求响应体存在 `data.code`
-   * 且命中该列表时，视为刷新鉴权失败。
-   *
-   * 不会影响普通业务请求的鉴权识别；更通用的入口是 `isRefreshFailure`。
-   * 默认假设响应体形状为 `{ code?: number }`。
-   */
-  refreshFailureCodes?: number[];
 
   /**
    * 通用重试策略。
@@ -197,7 +121,7 @@ type LegacyHttpClientOptions<T extends AccessTokenResult> = {
    *
    * 注意：
    * - 不得提供 `accessTokenHeaderName`（大小写不敏感）；若返回同名 header 会被静默忽略
-   * - 鉴权 header 只来自请求级 headers、`getAccessToken` 或 refresh / store 直重试写回
+   * - 鉴权 header 只来自请求级 headers、`credential`
    */
   headersProvider?: () => Record<string, string> | Promise<Record<string, string>>;
 
@@ -208,39 +132,10 @@ type LegacyHttpClientOptions<T extends AccessTokenResult> = {
   unauthorizedStatusCode?: number;
 
   /**
-   * 自定义错误消息，覆盖内部默认值。
-   */
-  errorMessages?: ErrorMessages;
-
-  /**
-   * 判断刷新 token 请求本身是否已经失败到需要退出登录。
-   *
-   * 默认行为：
-   * - 非 AxiosError（编程错误 / 业务自定义 Error）不视为刷新鉴权失败
-   * - AxiosError 无 response（网络错误）或状态码 >= 500 时不视为刷新失败
-   * - 状态码 === unauthorizedStatusCode 时视为刷新失败
-   * - 响应 data.code 在 refreshFailureCodes 列表中时视为刷新鉴权失败
-   *
-   * 若业务需要“refresh 抛 Error 即登出”，请自定义该函数。
-   */
-  isRefreshFailure?: (error: unknown) => boolean;
-
-  // ---- Refresh ----
-
-  /**
-   * 自定义刷新逻辑，返回类型必须与 getAccessToken 一致。
-   *
-   * 库不缓存 token。若返回 AccessTokenDetail，业务必须把新 token / expiresAt
-   * 写回 getAccessToken 使用的数据源，后续请求才会读到新过期时间。
-   */
-  refreshAccessToken?: () => T | Promise<T>;
-
-  /**
    * 会话无关请求路径列表。
    *
    * 命中后：
-   * - 不触发 refresh
-   * - 不触发 onAuthFailure
+   * - 不触发响应鉴权恢复；读取凭据时仍可能按时间续期
    * - 不禁止首次主会话 token 注入（完全无鉴权请用请求级 Authorization: ""）
    *
    * 仅 exact / prefix 匹配，不是任意子串 includes，也不做中间段滑动匹配。
@@ -250,27 +145,14 @@ type LegacyHttpClientOptions<T extends AccessTokenResult> = {
   skipRefreshUrls?: string[];
 
   /**
-   * 提前刷新的毫秒数，默认 0（不提前刷新）。
-   * 设置为大于 0 的值时，会在 token 即将过期前主动触发刷新。
-   */
-  refreshBufferMs?: number;
-
-  /**
    * 通过业务响应判断是否需要刷新 token。
    *
    * 仅主会话路径生效。以下请求即使返回 true 也不会 refresh / 注入 store token：
    * - 请求级显式鉴权 header（空串或非空，字段名为 `accessTokenHeaderName`）
    * - 命中 `skipRefreshUrls`
-   * - 未启用 `refreshAccessToken`
+   * - 未提供 `credential`
    */
   shouldRefreshByResponse?: (response: AxiosResponse<unknown>) => boolean;
-
-  // ---- Callbacks ----
-
-  /**
-   * 登录失效后的统一收尾回调。
-   */
-  onAuthFailure?: (error?: unknown) => void | Promise<void>;
 
   /**
    * 业务响应拦截器。
@@ -299,57 +181,4 @@ type LegacyHttpClientOptions<T extends AccessTokenResult> = {
     error: AxiosError | Error,
     context: ErrorContext
   ) => AxiosError | Error | void | Promise<AxiosError | Error | void>;
-} & HttpClientRefreshControl;
-
-/** @internal */
-export const LEGACY_TOKEN_OPTIONS = [
-  'getAccessToken',
-  'refreshAccessToken',
-  'refreshManager',
-  'refreshScopeKey',
-  'refreshCooldownMs',
-  'onAuthFailure',
-  'refreshBufferMs',
-  'refreshFailureCodes',
-  'isRefreshFailure',
-  'errorMessages',
-] as const;
-
-type LegacyTokenOption = (typeof LEGACY_TOKEN_OPTIONS)[number];
-
-/** 共享凭据模式只对无请求体的 GET、HEAD、OPTIONS 自动恢复一次。 */
-export type HttpClientOptions<T extends AccessTokenResult = AccessTokenResult> =
-  | (LegacyHttpClientOptions<T> & { credential?: never })
-  | (Omit<LegacyHttpClientOptions<T>, 'axiosConfig' | LegacyTokenOption> & {
-      [K in LegacyTokenOption]?: never;
-    } & {
-      credential: Credential;
-      axiosConfig?: AxiosRequestConfig;
-    });
-
-/**
- * 补齐默认值后的完整配置类型，仅供内部使用。
- *
- * @internal
- */
-type ResolvedHttpClientOptionKeys =
-  | 'accessTokenHeaderName'
-  | 'accessTokenPrefix'
-  | 'refreshFailureCodes'
-  | 'unauthorizedStatusCode'
-  | 'errorMessages'
-  | 'isRefreshFailure'
-  | 'skipRefreshUrls'
-  | 'refreshBufferMs'
-  | 'shouldRefreshByResponse';
-
-type ResolvedHttpClientOptionOverrides<T extends AccessTokenResult> = {
-  [K in ResolvedHttpClientOptionKeys]-?: NonNullable<HttpClientOptions<T>[K]>;
 };
-
-/** @internal */
-export type ResolvedHttpClientOptions<T extends AccessTokenResult = AccessTokenResult> = Omit<
-  HttpClientOptions<T>,
-  ResolvedHttpClientOptionKeys
-> &
-  ResolvedHttpClientOptionOverrides<T>;

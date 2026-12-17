@@ -1,16 +1,12 @@
 import axios from 'axios';
 import { attachAxiosSession } from 'fzkit/axios';
-import { createCredential } from 'fzkit/session';
+import { createCredential, type CredentialStore, type CredentialOptions } from 'fzkit/session';
 import { createSseClient, type SseSubscription } from 'fzkit/sse';
 import { createHttpClient } from 'fzkit';
 import {
-  TokenRefreshManager,
-  type AccessTokenDetail,
-  type AccessTokenResult,
   type BusinessResponseResult,
   type DedupePolicy,
   type ErrorContext,
-  type ErrorMessages,
   type FzkitAxiosRequestConfig,
   type FzkitInterceptedRequestConfig,
   type HttpClientInstance,
@@ -20,12 +16,9 @@ import {
 } from 'fzkit/http-client';
 
 type PublicHttpClientTypes = [
-  AccessTokenDetail,
-  AccessTokenResult,
   BusinessResponseResult,
   DedupePolicy,
   ErrorContext,
-  ErrorMessages,
   FzkitAxiosRequestConfig,
   FzkitInterceptedRequestConfig,
   HttpClientInstance,
@@ -35,12 +28,10 @@ type PublicHttpClientTypes = [
 ];
 
 const rootFactory: typeof createHttpClient = createHttpClient;
-const refreshManager = new TokenRefreshManager();
 const publicTypes: PublicHttpClientTypes | undefined = undefined;
 
 const instance: HttpClientInstance = createHttpClient({
   axiosConfig: {},
-  getAccessToken: () => 'token',
 });
 const requestConfig: FzkitAxiosRequestConfig = {
   url: '/x',
@@ -48,12 +39,27 @@ const requestConfig: FzkitAxiosRequestConfig = {
 };
 
 void rootFactory;
-void refreshManager;
 void publicTypes;
 void instance;
 void requestConfig;
 
-const credential = createCredential({ getToken: () => 'token', refresh: () => 'new' });
+type Login = { accessToken: string; expiresAt: number; account: string };
+declare const read: () => Promise<Login | null>;
+declare const save: (value: Login | null) => void;
+const store: CredentialStore<Login> = { read, write: save };
+const options: CredentialOptions<Login> = {
+  store,
+  refresh: read,
+  resolve: (value) => ({ token: value.accessToken, expiresAt: value.expiresAt }),
+  refreshBufferMs: 60_000,
+};
+const credential = createCredential({
+  store: { read, write: (value) => save(value) },
+  refresh: read,
+  resolve: (value) => ({ token: value.accessToken, expiresAt: value.expiresAt }),
+});
+createCredential<Login>(options);
+createCredential({ cookie: true, refresh: async () => {} });
 const shared: HttpClientInstance = createHttpClient({ credential });
 const detach: () => void = attachAxiosSession(axios.create(), credential);
 const subscribe = createSseClient({ credential });
@@ -62,9 +68,18 @@ void shared;
 void detach;
 void stream;
 
-const mixed = { credential, axiosConfig: {}, getAccessToken: () => 'old' };
-// @ts-expect-error 即使旧配置字段齐全，也不能把带凭据的变量当成旧模式
-createHttpClient(mixed);
+// @ts-expect-error 自定义业务对象必须提供 resolve
+createCredential({ store, refresh: read });
+// @ts-expect-error 刷新结果必须与完整业务对象一致
+createCredential<Login>({ ...options, refresh: () => 'token' });
+// @ts-expect-error 纯 Cookie 不接受提前刷新窗口
+createCredential({ cookie: true, refresh: () => null, refreshBufferMs: 10 });
+// @ts-expect-error 传输快照不暴露业务字段
+void credential.getCredential().then((value) => value.account);
+// @ts-expect-error 旧凭据回调不再是公开配置
+createCredential({ getToken: () => 'token', refresh: () => 'new' });
+// @ts-expect-error 无凭据客户端也不接受旧配置
+createHttpClient({ axiosConfig: {}, getAccessToken: () => 'old' });
 // @ts-expect-error credential 模式拒绝旧鉴权配置
 createHttpClient({ credential, onAuthFailure: () => {} });
 // @ts-expect-error credential 模式拒绝旧鉴权配置
@@ -84,4 +99,4 @@ createHttpClient({ credential, refreshScopeKey: 'user' });
 // @ts-expect-error credential 模式拒绝旧鉴权配置
 createHttpClient({ credential, refreshCooldownMs: 0 });
 // @ts-expect-error credential 模式拒绝旧鉴权配置
-createHttpClient({ credential, refreshManager, refreshScopeKey: 'user' });
+createHttpClient({ credential, refreshManager: {} });

@@ -1,7 +1,11 @@
 type Awaitable<T> = T | Promise<T>;
 
-/** expiresAt 为毫秒时间戳、Date 或可解析的日期字符串。普通字符串尝试读取 JWT exp。 */
-export type CredentialToken = string | null | { token: string; expiresAt: Date | string | number };
+export type CredentialToken = string | { token: string; expiresAt?: Date | string | number };
+
+export interface CredentialStore<T> {
+  read: () => Awaitable<T | null>;
+  write?: (value: T | null) => Awaitable<void>;
+}
 
 export interface CredentialSnapshot {
   /** 纯 Cookie 或没有初始令牌时为 null。 */
@@ -21,32 +25,37 @@ export interface Credential {
   clear(): Promise<void>;
 }
 
-export type CredentialOptions = {
-  /** 缺省时用 setToken(null) 清除外部存储。 */
-  clearToken?: () => Awaitable<void>;
+type Lifecycle = {
   /** 只分类刷新接口抛出的异常，默认不认定失效。 */
   isExpired?: (error: unknown) => boolean;
   /** 该凭据确认失效后通知一次，主动清理不触发。 */
   onExpired?: () => Awaitable<void>;
-} & (
-  | {
-      cookie?: false;
-      getToken: () => Awaitable<CredentialToken>;
-      /** 使用独立请求，不要回调当前凭据。返回 null 表示确认失效。 */
-      refresh: () => Awaitable<CredentialToken>;
-      setToken?: (token: string | null) => Awaitable<void>;
-    }
-  /** Cookie 由浏览器管理，续期成功无需返回 token。 */
-  | { cookie: true; refresh: () => Awaitable<void | null> }
-);
+};
+
+type TokenOptions<T> = {
+  cookie?: false;
+  store: CredentialStore<T>;
+  refresh: () => Awaitable<T | null>;
+  refreshBufferMs?: number;
+} & ([T] extends [CredentialToken]
+  ? { resolve?: (value: T) => CredentialToken }
+  : { resolve: (value: T) => CredentialToken });
+
+export type CredentialOptions<T = CredentialToken> = Lifecycle &
+  (
+    | TokenOptions<T>
+    | {
+        cookie: true;
+        refresh: () => Awaitable<void | null>;
+        clear?: () => Awaitable<void>;
+        store?: never;
+        resolve?: never;
+        refreshBufferMs?: never;
+      }
+  );
 
 // JWT exp 只作为续期时间提示，不用于校验签名或认定会话失效。
-const expiry = (value: CredentialToken): number => {
-  if (!value) return Infinity;
-  if (typeof value !== 'string') {
-    const date = value.expiresAt;
-    return date instanceof Date ? date.getTime() : new Date(date).getTime();
-  }
+const jwtExpiry = (value: string): number => {
   const parts = value.split('.');
   if (parts.length !== 3) return Infinity;
   try {
@@ -59,14 +68,45 @@ const expiry = (value: CredentialToken): number => {
   return Infinity;
 };
 
-const tokenOf = (value: CredentialToken) =>
-  (typeof value === 'string' ? value : value?.token) || null;
+const project = (value: unknown) => {
+  const detail = typeof value === 'object' && value !== null ? value : undefined;
+  const raw = detail && 'token' in detail ? detail.token : value;
+  const token = typeof raw === 'string' ? raw.trim() || null : null;
+  const date = detail && 'expiresAt' in detail ? detail.expiresAt : undefined;
+  let expiresAt = Infinity;
+  if (token) {
+    if (date == null) expiresAt = jwtExpiry(token);
+    else if (date instanceof Date) expiresAt = date.getTime();
+    else if (typeof date === 'number' || typeof date === 'string')
+      expiresAt = new Date(date).getTime();
+  }
+  return { token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Infinity };
+};
 
 /** 每次登录创建新实例。首次按需读取，后续由刷新结果更新内存及可选的外部存储。 */
-export const createCredential = (options: CredentialOptions): Credential => {
+export const createCredential = <T = CredentialToken>(
+  options: CredentialOptions<T>
+): Credential => {
+  if ('getToken' in options || 'setToken' in options || 'clearToken' in options) {
+    throw new TypeError('Use store.read and store.write instead of legacy token callbacks');
+  }
+  if (typeof options.refresh !== 'function') throw new TypeError('A refresh callback is required');
+  if (options.cookie) {
+    if (options.store || options.resolve || options.refreshBufferMs !== undefined) {
+      throw new TypeError(
+        'Cookie credentials cannot use a token store, resolver or refresh buffer'
+      );
+    }
+  } else if (typeof options.store?.read !== 'function') {
+    throw new TypeError('A credential store with read() is required');
+  }
+  const buffer = options.refreshBufferMs ?? 0;
+  const windowMs = Number.isFinite(buffer) && buffer > 0 ? buffer : 0;
+  const resolve = (value: T | null) =>
+    project(value != null && options.resolve ? options.resolve(value) : value);
   const issued = new WeakSet<CredentialSnapshot>();
   let current: CredentialSnapshot | undefined;
-  let expiresAt = Infinity;
+  let refreshAt = Infinity;
   let loading: Promise<CredentialSnapshot> | undefined;
   let refreshing: Promise<CredentialSnapshot> | undefined;
   let writing: Promise<void> | undefined;
@@ -78,10 +118,11 @@ export const createCredential = (options: CredentialOptions): Credential => {
     if (invokingRefresh) throw new Error('Recursive credential refresh');
   };
 
-  const publish = (value: CredentialToken, version: number) => {
+  const publish = ({ token, expiresAt }: ReturnType<typeof project>, version: number) => {
     checkActive();
-    const token = tokenOf(value);
-    expiresAt = token ? expiry(value) : Infinity;
+    const threshold = expiresAt - windowMs;
+    // 新值本身已落入窗口时，本轮只按实际过期时间续期，避免连续读取不断刷新。
+    refreshAt = version > 0 && threshold <= Date.now() ? expiresAt : threshold;
     current = Object.freeze({ token, version });
     issued.add(current);
     return current;
@@ -93,8 +134,8 @@ export const createCredential = (options: CredentialOptions): Credential => {
       // 已作废的写入失败由 refresh 透传，不影响清理结果。
       await writing?.catch(() => {});
       current = undefined;
-      if (options.clearToken) await options.clearToken();
-      else if (!options.cookie) await options.setToken?.(null);
+      if (options.cookie) await options.clear?.();
+      else await options.store.write?.(null);
     }));
 
   const expire = async (error: unknown): Promise<never> => {
@@ -110,6 +151,7 @@ export const createCredential = (options: CredentialOptions): Credential => {
   const invokeRefresh = () => {
     invokingRefresh = true;
     try {
+      if (options.cookie) return Promise.resolve(options.refresh()).then(() => null);
       return options.refresh();
     } finally {
       invokingRefresh = false;
@@ -118,20 +160,20 @@ export const createCredential = (options: CredentialOptions): Credential => {
 
   const renew = async () => {
     checkActive();
-    let value: CredentialToken;
+    let value: T | null;
     try {
-      const result = await invokeRefresh();
-      value = options.cookie ? null : (result ?? null);
+      value = await invokeRefresh();
     } catch (error) {
       if (options.isExpired?.(error)) return expire(error);
       throw error;
     }
     checkActive();
+    const projected = resolve(value);
+    checkActive();
     if (!options.cookie) {
-      const token = tokenOf(value);
-      if (!token) return expire(new Error('Credential expired'));
-      if (options.setToken) {
-        writing = Promise.resolve(options.setToken(token));
+      if (!projected.token) return expire(new Error('Credential expired'));
+      if (options.store.write) {
+        writing = Promise.resolve(options.store.write(value));
         try {
           await writing;
         } finally {
@@ -139,7 +181,7 @@ export const createCredential = (options: CredentialOptions): Credential => {
         }
       }
     }
-    return publish(value, (current?.version ?? 0) + 1);
+    return publish(projected, (current?.version ?? 0) + 1);
   };
 
   const refresh = async () => {
@@ -152,9 +194,9 @@ export const createCredential = (options: CredentialOptions): Credential => {
   };
 
   const load = async () => {
-    const value = options.cookie ? null : await options.getToken();
+    const value = options.cookie ? null : await options.store.read();
     checkActive();
-    return current ?? publish(value, 0);
+    return current ?? publish(resolve(value), 0);
   };
 
   const getCredential = async () => {
@@ -166,7 +208,7 @@ export const createCredential = (options: CredentialOptions): Credential => {
       checkActive();
     }
     if (refreshing) return refreshing;
-    if (!current || Date.now() >= expiresAt) return refresh();
+    if (!current || Date.now() >= refreshAt) return refresh();
     return current;
   };
 

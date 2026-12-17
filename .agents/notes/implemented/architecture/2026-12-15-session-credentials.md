@@ -10,6 +10,8 @@ Status: implemented
 
 同一 Credential 实例共享刷新和快照，Session 只聚合退出。各适配器保留实际发送时的快照，旧会话不可复用。协议层判断服务端信号和重放安全性，已有长连接不因 HTTP 刷新而主动断开。刷新走独立客户端，避免刷新请求等待自身。
 
+业务对象的读写、提前刷新和快照发布顺序见[泛型存储与传输快照的边界](./2026-12-15-credential-store.md)。
+
 会话入口不引入 Axios，发布包校验从独立目录验证无 Axios 的 ESM、CJS 和类型解析。Axios 适配只自动恢复无请求体的安全读请求，避免重复写入。
 
 ## Alternatives considered

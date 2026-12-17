@@ -1,3 +1,4 @@
+import { createCredential } from '../../src/session';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src';
@@ -8,38 +9,33 @@ describe('createHttpClient / hooks', () => {
     it('刷新鉴权失败时 onError 只触发一次', async () => {
       const tokenStore = createTokenStore('old-access', 'old-refresh');
       const onError = vi.fn();
-      const onAuthFailure = vi.fn();
-      const refreshAccessToken = vi.fn(async () => {
-        // 空 token 由工厂按鉴权失败处理
-        return '';
-      });
+      const onExpired = vi.fn();
+      const refreshAccessToken = vi.fn(async () => null);
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken, onExpired }),
         onError,
-        onAuthFailure,
       });
 
       queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
 
       await expect(http.get('/profile')).rejects.toMatchObject({
-        message: 'Refresh token is invalid or expired',
+        message: 'Credential expired',
       });
 
       expect(onError).toHaveBeenCalledTimes(1);
       expect(onError).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'Refresh token is invalid or expired' }),
+        expect.objectContaining({ message: 'Credential expired' }),
         { type: 'refresh' }
       );
-      expect(onAuthFailure).toHaveBeenCalledTimes(1);
+      expect(onExpired).toHaveBeenCalledTimes(1);
     });
 
     it('刷新网络失败时 onError 只触发一次', async () => {
       const tokenStore = createTokenStore('old-access', 'old-refresh');
       const onError = vi.fn();
-      const onAuthFailure = vi.fn();
+      const onExpired = vi.fn();
       const refreshAccessToken = vi.fn(async () => {
         const error = new axios.AxiosError('Network error');
         error.isAxiosError = true;
@@ -48,10 +44,8 @@ describe('createHttpClient / hooks', () => {
 
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: tokenStore.getAccessToken,
-        refreshAccessToken,
+        credential: createCredential({ store: tokenStore, refresh: refreshAccessToken, onExpired }),
         onError,
-        onAuthFailure,
       });
 
       queueAxiosError({ status: 401, data: { message: 'unauthorized' } });
@@ -64,7 +58,7 @@ describe('createHttpClient / hooks', () => {
       expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Network error' }), {
         type: 'refresh',
       });
-      expect(onAuthFailure).not.toHaveBeenCalled();
+      expect(onExpired).not.toHaveBeenCalled();
     });
   });
 
@@ -72,7 +66,6 @@ describe('createHttpClient / hooks', () => {
     it('返回完整 AxiosResponse 形态对象时会替换原响应', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: () => ({
           status: 200,
           data: { replaced: true },
@@ -92,7 +85,6 @@ describe('createHttpClient / hooks', () => {
     it('仅含 status/data 的业务对象不会被当成响应替换', async () => {
       const http = createHttpClient({
         axiosConfig: { baseURL: '/api' },
-        getAccessToken: async () => '',
         onBusinessResponse: () =>
           ({
             status: 0,
