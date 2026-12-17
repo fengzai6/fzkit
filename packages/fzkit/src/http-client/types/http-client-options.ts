@@ -77,11 +77,17 @@ export interface RetryPolicy {
   retryDelay?: (retryCount: number) => number;
 }
 
+export type AuthReplayPolicy = {
+  methods?: 'all' | readonly string[];
+  shouldReplay?: (config: Readonly<AxiosRequestConfig>) => boolean;
+};
+
 export type HttpClientOptions = {
   [Key in (typeof LEGACY_HTTP_CLIENT_OPTIONS)[number]]?: never;
 } & {
   axiosConfig?: AxiosRequestConfig;
   credential?: Credential;
+  authReplayPolicy?: AuthReplayPolicy;
 
   /**
    * access token 注入到请求头时使用的字段名。

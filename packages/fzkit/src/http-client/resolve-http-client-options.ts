@@ -12,6 +12,7 @@ export const resolveHttpClientOptions = (options: HttpClientOptions) => {
   return {
     axiosConfig: options.axiosConfig,
     credential: options.credential,
+    authReplayPolicy: options.authReplayPolicy,
     accessTokenHeaderName: options.accessTokenHeaderName ?? DEFAULT_AUTH_HEADER.name,
     accessTokenPrefix: options.accessTokenPrefix ?? DEFAULT_AUTH_HEADER.prefix,
     retryPolicy: options.retryPolicy,

@@ -1,16 +1,10 @@
-import axios, {
-  type AxiosAdapter,
-  type AxiosInstance,
-  type InternalAxiosRequestConfig,
-} from 'axios';
+import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
 import type { Credential } from '../session';
-import { canReplay } from '../http-client/utils/can-replay';
+import type { AuthReplayPolicy } from '../http-client/types/http-client-options';
+import { allowsAuthReplay, canReplay, captureReplayGuard } from '../http-client/utils/can-replay';
+import { resolveAdapter } from '../http-client/utils/resolve-adapter';
 
-// 新版 Axios 的 fetch adapter 按请求读取 env，公开类型仍只声明了首个参数。
-const resolveAdapter: (
-  adapter: InternalAxiosRequestConfig['adapter'],
-  config: InternalAxiosRequestConfig
-) => AxiosAdapter = axios.getAdapter;
+export type { AuthReplayPolicy };
 
 function matchesService(baseURL: string | undefined, request: InternalAxiosRequestConfig) {
   try {
@@ -47,7 +41,11 @@ function checkCanceled(config: InternalAxiosRequestConfig) {
 }
 
 /** 绑定到可信服务专用实例。刷新请求应使用未绑定该凭据的实例。 */
-export function attachAxiosSession(instance: AxiosInstance, credential: Credential): () => void {
+export function attachAxiosSession(
+  instance: AxiosInstance,
+  credential: Credential,
+  { authReplayPolicy }: { authReplayPolicy?: AuthReplayPolicy } = {}
+): () => void {
   const baseURL = instance.defaults.baseURL;
   const id = instance.interceptors.request.use((config) => {
     const original = config.adapter ?? axios.defaults.adapter;
@@ -61,15 +59,24 @@ export function attachAxiosSession(instance: AxiosInstance, credential: Credenti
       const snapshot = await credential.getCredential();
       checkCanceled(request);
       if (snapshot.token) request.headers.set('Authorization', `Bearer ${snapshot.token}`);
-      if (!canReplay(request)) return send(request);
-
+      if (!canReplay(request, authReplayPolicy)) return send(request);
+      const unchanged = captureReplayGuard(request, 'Authorization');
+      let response;
+      let failure;
       try {
-        const response = await send(request);
+        response = await send(request);
         if (response.status !== 401) return response;
       } catch (error) {
         if (!axios.isAxiosError(error) || error.response?.status !== 401) throw error;
+        response = error.response;
+        failure = error;
       }
 
+      checkCanceled(request);
+      if (!unchanged() || !allowsAuthReplay(request, authReplayPolicy)) {
+        if (failure) throw failure;
+        return response;
+      }
       checkCanceled(request);
       const next = await credential.recover(snapshot);
       checkCanceled(request);

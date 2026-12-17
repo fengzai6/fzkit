@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `createHttpClient` 和 `attachAxiosSession` 支持客户端顶层 `authReplayPolicy`。用 `methods: 'all'` 或方法列表允许可重发的写请求在鉴权恢复后重放一次，按需用 `shouldReplay` 排除特定接口。默认仍仅重放无请求体的 GET、HEAD、OPTIONS，不支持请求级覆盖。
+
 ## [0.4.0] - 2026-12-17
 
 ### Breaking Changes

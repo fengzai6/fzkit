@@ -2,6 +2,7 @@ import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'ax
 import axios, { AxiosError } from 'axios';
 import type { DedupeManager, SharedPendingEntry } from './dedupe-manager';
 import type { FzkitInterceptedRequestConfigWithState } from './types/fzkit-request-config';
+import { resolveAdapter } from './utils/resolve-adapter';
 import {
   cloneDeep,
   createCanceledError,
@@ -10,11 +11,6 @@ import {
   normalizeTimeoutMs,
   subscribeCancel,
 } from './utils/common';
-
-type GetAdapter = (
-  adapters: InternalAxiosRequestConfig['adapter'],
-  config?: InternalAxiosRequestConfig
-) => AxiosAdapter;
 
 /**
  * 将 shared 错误分叉为绑定当前 consumer config 的独立错误实例。
@@ -74,11 +70,8 @@ export const createDedupeAdapter = ({
   dedupeManager: DedupeManager;
   clientDedupeEnabled: boolean;
 }): AxiosAdapter => {
-  // axios 运行时 getAdapter(adapters, config) 支持第二参；类型定义仅声明 1 参
-  const getAdapter = axios.getAdapter as GetAdapter;
-
   const dispatch = (config: InternalAxiosRequestConfig): Promise<AxiosResponse> =>
-    Promise.resolve(getAdapter(underlyingAdapter, config)(config));
+    Promise.resolve(resolveAdapter(underlyingAdapter, config)(config));
 
   const createSharedEntry = (
     config: InternalAxiosRequestConfig

@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-本文对应 `fzkit@0.4.0`。正在使用 `0.3.1` 或更早版本的项目请先看[迁移指南](#从-02x--03x-迁移)。
+本文以 `fzkit@0.4.0` 为基础，`authReplayPolicy` 尚未发布。正在使用 `0.3.1` 或更早版本的项目请先看[迁移指南](#从-02x--03x-迁移)。
 
 只用 `fzkit/session` 或 `fzkit/sse` 时安装 `fzkit` 即可。根入口、`fzkit/http-client` 和 `fzkit/axios` 需要另装 `axios@^1.7.0`。
 
@@ -132,7 +132,33 @@ const detach = attachAxiosSession(instance, platform);
 
 停用时调用 `detach()`。只绑定可信服务专用实例，挂载适配器限定为 `baseURL` 所在源，无 `baseURL` 时浏览器限同源，Node 绝对地址需先配置实例 `baseURL`。`createHttpClient` 和 SSE 只用于可信地址，不把外部输入直接作为请求 URL。
 
-两个 HTTP 入口仅对**无请求体的 GET、HEAD、OPTIONS** 自动恢复并重放一次。写请求和带请求体的 GET 保留原请求结果，应用自行决定是否重新操作。请求级显式鉴权头（含空串）和 Axios `auth` 不接管。重复 401 不会令整个凭据失效。
+### 鉴权失败后重放 HTTP 请求
+
+两个 HTTP 入口默认只对**无请求体的 GET、HEAD、OPTIONS** 恢复凭据并重放，最多一次。再次收到 401 不会令整个凭据失效。显式鉴权头（含空串）和 Axios `auth` 不由凭据接管。
+
+如果服务端保证先鉴权再执行业务，或接口允许重复提交，可以在客户端顶层设置 `authReplayPolicy: { methods: 'all' }`，允许写请求参与重放。**不提供请求级覆盖**。若只有部分接口满足条件，在顶层集中筛选即可：
+
+```ts
+import type { AuthReplayPolicy } from 'fzkit/http-client';
+
+const authReplayPolicy: AuthReplayPolicy = {
+  methods: ['GET', 'HEAD', 'OPTIONS', 'POST'],
+  shouldReplay: ({ method, url }) => method?.toUpperCase() !== 'POST' || url === '/orders/search',
+};
+
+const http = createHttpClient({ credential: platform, authReplayPolicy });
+await http.post('/orders/search', query);
+await http.post('/payment', payment);
+```
+
+已有 Axios 实例改用 `attachAxiosSession(instance, platform, { authReplayPolicy })` 挂载，原两参数调用保持默认行为。上例中只有查询 POST 可以重放，支付 POST 保留原结果。
+
+- `methods` 列表**替换**默认范围，不区分大小写；`[]` 禁用鉴权重放。显式列表与 `'all'` 均允许所选方法携带可重发的请求体。
+- `shouldReplay` 只在候选请求遇到鉴权拒绝时同步调用一次，只能缩小范围。配置后必须明确返回 `true` 才恢复。返回 `false` 不调用 `recover`，保留原响应或错误，工厂继续处理业务响应。抛错会停止恢复并向调用方传播，工厂的 `onError` 按 `request` 通知一次。
+- 按 Axios 转换后的请求体判断：字符串（含已序列化 JSON）、ArrayBuffer 及其视图、Blob/File 和标准 FormData 可以重发。一次性流、流式 multipart 和未知类型不重发。写请求重放复用已处理的请求体，不重复执行业务请求拦截器或 `transformRequest`。工厂仍会重新读取 `headersProvider`。
+- 挂载模式识别 401。工厂还支持下表的自定义鉴权状态、业务失效信号和跳过路径。鉴权拒绝不转交通用 `retryPolicy`。本策略不影响发送前续期、网络或 5xx 重试、SSE 和 WebSocket。
+
+### 工厂配置
 
 以下为 `createHttpClient` 配置，不适用于挂载到已有实例的适配器：
 

@@ -62,6 +62,7 @@ tests/
 | ------------------------------ | ----------------------------------------------------------- |
 | `core.test.ts`                 | axiosConfig 透传、token 注入、基础错误透传                  |
 | `auth-refresh.test.ts`         | 401/业务失效、并发与迟到请求、共享凭据和显式身份隔离        |
+| `auth-replay.test.ts`          | 两个 HTTP 入口的鉴权重放策略、请求体复用、取消与回调异常    |
 | `headers-provider.test.ts`     | 动态 headers 注入与覆盖规则                                 |
 | `retry.test.ts`                | 通用 retryPolicy，以及 401 优先于通用重试                   |
 | `dedupe.test.ts`               | in-flight GET 合并、请求级开关、与 refresh/retry 交互       |

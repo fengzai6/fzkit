@@ -1,4 +1,9 @@
-import axios, { AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
+import axios, {
+  Axios,
+  AxiosHeaders,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from 'axios';
 import type { CredentialSnapshot } from '../session';
 import { readCredential } from '../session/credential-read';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from './constants';
@@ -9,10 +14,16 @@ import { createSseClient } from './sse/create-sse-client';
 import { createSseHeaders } from './sse/utils';
 import type { ErrorContext, InternalAxiosRequestState } from './types/common';
 import type { HttpClientInstance, HttpClientOptions } from './types/http-client-options';
-import { canReplay } from './utils/can-replay';
+import {
+  allowsAuthReplay,
+  canReplay,
+  captureReplayGuard,
+  isBodylessRead,
+} from './utils/can-replay';
 import { cloneDeep, createCanceledError, isCanceled } from './utils/common';
 import { cloneError, invokeOnError, normalizeError } from './utils/error';
 import { resolveRetryPolicy, shouldSkipRefresh, shouldSkipRefreshUrl } from './utils/refresh';
+import { resolveAdapter } from './utils/resolve-adapter';
 import { formatAccessToken, resolveAuthFingerprint, sanitizeProviderHeaders } from './utils/token';
 
 class RefreshFailure {
@@ -38,6 +49,7 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
   const settings = resolveHttpClientOptions(options);
   const {
     credential,
+    authReplayPolicy,
     accessTokenHeaderName: name,
     accessTokenPrefix: prefix,
     unauthorizedStatusCode,
@@ -50,16 +62,21 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     ...settings.axiosConfig,
   }) as unknown as HttpClientInstance;
   const replay = instance.request.bind(instance);
+  const writeReplay = new Axios();
   const REQUEST_ID = Symbol();
   type Request = InternalAxiosRequestConfig & InternalAxiosRequestState & { [REQUEST_ID]?: object };
-  const prepared = new WeakMap<object, { config: Request; snapshot?: CredentialSnapshot }>();
+  type Prepared = { config: Request; snapshot?: CredentialSnapshot; unchanged?: () => boolean };
+  const prepared = new WeakMap<object, Prepared>();
 
   const takePrepared = (config: Request) => {
     const id = config[REQUEST_ID];
     if (!id) return;
     const request = prepared.get(id);
     prepared.delete(id);
-    if (!request || request.config === config) return request;
+    if (!request) return;
+    if (request.config === config) {
+      return { config, snapshot: request.unchanged?.() ? request.snapshot : undefined };
+    }
     if (isShallowCopy(request.config, config)) {
       return { config: request.config, snapshot: undefined };
     }
@@ -111,7 +128,7 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     },
   });
 
-  instance.interceptors.request.use(async (config: Request) => {
+  const prepareRequest = async (config: Request) => {
     const headers = AxiosHeaders.from(config.headers);
     const provided = await providerHeaders();
     config.__dedupeProviderHeaders = provided ? { ...provided } : headersProvider ? {} : null;
@@ -132,9 +149,21 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
       ? `${snapshot?.version ?? 'explicit'}:${fingerprint}`
       : fingerprint;
     config[REQUEST_ID] = {};
-    prepared.set(config[REQUEST_ID], { config, snapshot });
+    const entry: Prepared = { config, snapshot };
+    prepared.set(config[REQUEST_ID], entry);
+    if (snapshot && !config.__authRetried) {
+      const identity = headers.get(name);
+      const original = config.adapter ?? axios.defaults.adapter;
+      config.adapter = (request) => {
+        request.adapter = original;
+        if (!request.auth && request.headers.get(name) === identity) {
+          entry.unchanged = captureReplayGuard(request, name);
+        }
+        return resolveAdapter(original, request)(request);
+      };
+    }
     return config;
-  });
+  };
 
   const replayRequest = (config: Request) => {
     if (config.__tokenInjected) {
@@ -142,11 +171,16 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
       config.headers.delete(name);
       delete config.__tokenInjected;
     }
+    if (config.__authRetried && !isBodylessRead(config)) {
+      return writeReplay.request({ ...config, transformRequest: [] });
+    }
     return replay(config);
   };
 
   const canRecover = (config: Request) =>
-    !config.__authRetried && canReplay(config) && !shouldSkipRefresh(skipRefreshUrls, config);
+    !config.__authRetried &&
+    !shouldSkipRefresh(skipRefreshUrls, config) &&
+    canReplay(config, authReplayPolicy);
 
   const recover = async (config: Request, snapshot: CredentialSnapshot) => {
     if (isCanceled(config)) return reject(createCanceledError(config), 'request');
@@ -160,67 +194,82 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     return replayRequest(config);
   };
 
-  instance.interceptors.response.use(
-    async (response) => {
-      const request = takePrepared(response.config);
-      if (
-        request?.snapshot &&
-        canRecover(request.config) &&
-        (response.status === unauthorizedStatusCode || settings.shouldRefreshByResponse(response))
-      ) {
-        return recover(request.config, request.snapshot);
-      }
-      if (settings.onBusinessResponse) {
-        try {
-          const result = await settings.onBusinessResponse(response);
-          if (result instanceof Error) return reject(result, 'request');
-          if (
-            result &&
-            typeof result === 'object' &&
-            'status' in result &&
-            'data' in result &&
-            'config' in result &&
-            'headers' in result &&
-            'statusText' in result
-          ) {
-            return { ...result, data: cloneDeep(result.data) };
-          }
-        } catch (error) {
-          return reject(error, 'request');
+  const tryRecover = (config: Request, snapshot: CredentialSnapshot) => {
+    try {
+      if (allowsAuthReplay(config, authReplayPolicy)) return recover(config, snapshot);
+    } catch (error) {
+      return reject(error, 'request');
+    }
+  };
+
+  const handleResponse = async (response: AxiosResponse) => {
+    const request = takePrepared(response.config);
+    if (
+      request?.snapshot &&
+      canRecover(request.config) &&
+      (response.status === unauthorizedStatusCode || settings.shouldRefreshByResponse(response))
+    ) {
+      const recovery = tryRecover(request.config, request.snapshot);
+      if (recovery) return recovery;
+    }
+    if (settings.onBusinessResponse) {
+      try {
+        const result = await settings.onBusinessResponse(response);
+        if (result instanceof Error) return reject(result, 'request');
+        if (
+          result &&
+          typeof result === 'object' &&
+          'status' in result &&
+          'data' in result &&
+          'config' in result &&
+          'headers' in result &&
+          'statusText' in result
+        ) {
+          return { ...result, data: cloneDeep(result.data) };
         }
-      }
-      return response;
-    },
-    async (error: unknown) => {
-      if (error instanceof RefreshFailure) return reject(cloneError(error.cause), 'refresh');
-      if (!axios.isAxiosError(error) || !error.config) {
+      } catch (error) {
         return reject(error, 'request');
       }
-      const request = takePrepared(error.config);
-      if (!request) return reject(error, 'request');
-      const { config, snapshot } = request;
-      if (error.response?.status === unauthorizedStatusCode) {
-        return snapshot && canRecover(config)
-          ? recover(config, snapshot)
-          : reject(error, 'request');
-      }
-      if (retry) {
-        const count = config.__retryCount ?? 0;
-        try {
-          if (retry.shouldRetry(error, count) && count < retry.maxRetries) {
-            const delay = retry.retryDelay(count);
-            config.__retryCount = count + 1;
-            await new Promise((resolve) =>
-              setTimeout(resolve, Number.isFinite(delay) && delay > 0 ? delay : 0)
-            );
-            return replayRequest(config);
-          }
-        } catch (policyError) {
-          return reject(policyError, 'request');
-        }
+    }
+    return response;
+  };
+
+  const handleError = async (error: unknown) => {
+    if (error instanceof RefreshFailure) return reject(cloneError(error.cause), 'refresh');
+    if (!axios.isAxiosError(error) || !error.config) {
+      return reject(error, 'request');
+    }
+    const request = takePrepared(error.config);
+    if (!request) return reject(error, 'request');
+    const { config, snapshot } = request;
+    if (error.response?.status === unauthorizedStatusCode) {
+      if (snapshot && canRecover(config)) {
+        const recovery = tryRecover(config, snapshot);
+        if (recovery) return recovery;
       }
       return reject(error, 'request');
     }
-  );
+    if (retry) {
+      const count = config.__retryCount ?? 0;
+      try {
+        if (retry.shouldRetry(error, count) && count < retry.maxRetries) {
+          const delay = retry.retryDelay(count);
+          config.__retryCount = count + 1;
+          await new Promise((resolve) =>
+            setTimeout(resolve, Number.isFinite(delay) && delay > 0 ? delay : 0)
+          );
+          return replayRequest(config);
+        }
+      } catch (policyError) {
+        return reject(policyError, 'request');
+      }
+    }
+    return reject(error, 'request');
+  };
+
+  instance.interceptors.request.use(prepareRequest);
+  instance.interceptors.response.use(handleResponse, handleError);
+  writeReplay.interceptors.request.use(prepareRequest);
+  writeReplay.interceptors.response.use(handleResponse, handleError);
   return instance;
 };

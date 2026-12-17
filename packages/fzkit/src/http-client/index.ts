@@ -1,6 +1,7 @@
 export { createHttpClient } from './create-http-client';
 export type { BusinessResponseResult, ErrorContext } from './types/common';
 export type {
+  AuthReplayPolicy,
   DedupePolicy,
   HttpClientInstance,
   HttpClientOptions,
