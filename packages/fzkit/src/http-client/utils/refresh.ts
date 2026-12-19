@@ -94,7 +94,21 @@ export const shouldSkipRefreshUrl = (skipRefreshUrls: string[], requestUrl?: str
 export const shouldSkipRefresh = (
   skipRefreshUrls: string[],
   config?: InternalAxiosRequestConfig & InternalAxiosRequestState
-): boolean => shouldSkipRefreshUrl(skipRefreshUrls, config?.url);
+): boolean => {
+  if (!config || skipRefreshUrls.length === 0) return false;
+  if (shouldSkipRefreshUrl(skipRefreshUrls, config.url)) return true;
+  try {
+    const address = axios.getUri({
+      url: config.url,
+      baseURL: config.baseURL ?? '',
+      allowAbsoluteUrls: config.allowAbsoluteUrls,
+      params: null,
+    });
+    return shouldSkipRefreshUrl(skipRefreshUrls, address);
+  } catch {
+    return false;
+  }
+};
 
 const normalizeRequestPath = (requestUrl: string): string => {
   // 兼容相对路径、绝对 URL、带 query/hash 的地址

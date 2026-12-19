@@ -58,19 +58,22 @@ tests/
 
 ## 集成测试按主题拆分
 
-| 文件                           | 覆盖主题                                                    |
-| ------------------------------ | ----------------------------------------------------------- |
-| `core.test.ts`                 | axiosConfig 透传、token 注入、基础错误透传                  |
-| `auth-refresh.test.ts`         | 401/业务失效、并发与迟到请求、共享凭据和显式身份隔离        |
-| `headers-provider.test.ts`     | 动态 headers 注入与覆盖规则                                 |
-| `retry.test.ts`                | 通用 retryPolicy，以及 401 优先于通用重试                   |
-| `dedupe.test.ts`               | in-flight GET 合并、请求级开关、与 refresh/retry 交互       |
-| `hooks.test.ts`                | `onError` / `onBusinessResponse`                            |
-| `edge-cases.test.ts`           | skipRefresh、空 token、refresh 失败语义、回调错误透传等边界 |
-| `credential-transport.test.ts` | 跨协议恢复、Cookie 版本隔离、请求重放范围和旧配置拒绝       |
-| `axios-adapter.test.ts`        | 挂载与移除、取消、服务地址和鉴权重放                        |
-| `proactive-refresh.test.ts`    | 提前刷新窗口、短期凭据、业务重试隔离与跨协议写回            |
-| `sse.test.ts`                  | SSE 建连/重连/超时/鉴权恢复/回调契约/URL 与 params 语义     |
+| 文件                             | 覆盖主题                                                    |
+| -------------------------------- | ----------------------------------------------------------- |
+| `core.test.ts`                   | axiosConfig 透传、token 注入、基础错误透传                  |
+| `auth-refresh.test.ts`           | 401/业务失效、并发与迟到请求、共享凭据和显式身份隔离        |
+| `auth-replay.test.ts`            | 两个 HTTP 入口的鉴权重放策略、请求体复用、取消与回调异常    |
+| `auth-replay-boundaries.test.ts` | 重放的业务身份、退出与取消、查询参数、响应流释放            |
+| `auth-replay-dedupe.test.ts`     | 共享发送后的重放校验、消费者隔离与合并兼容性                |
+| `headers-provider.test.ts`       | 动态 headers 注入与覆盖规则                                 |
+| `retry.test.ts`                  | 通用 retryPolicy，以及 401 优先于通用重试                   |
+| `dedupe.test.ts`                 | in-flight GET 合并、请求级开关、与 refresh/retry 交互       |
+| `hooks.test.ts`                  | `onError` / `onBusinessResponse`                            |
+| `edge-cases.test.ts`             | skipRefresh、空 token、refresh 失败语义、回调错误透传等边界 |
+| `credential-transport.test.ts`   | 跨协议恢复、Cookie 版本隔离、请求重放范围和旧配置拒绝       |
+| `axios-adapter.test.ts`          | 挂载与移除、取消、服务地址和鉴权重放                        |
+| `proactive-refresh.test.ts`      | 提前刷新窗口、短期凭据、业务重试隔离与跨协议写回            |
+| `sse.test.ts`                    | SSE 建连/重连/超时/鉴权恢复/回调契约/URL 与 params 语义     |
 
 ## 单元测试
 

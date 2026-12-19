@@ -25,6 +25,100 @@ function consume(sse: ReturnType<typeof createSseClient>, options: SseOptions) {
 }
 
 describe('credential transport', () => {
+  it('refreshes dynamic headers and reports a repeated write rejection once', async () => {
+    const { credential } = credentialFixture();
+    const onError = vi.fn();
+    let sequence = 0;
+    const http = createHttpClient({
+      credential,
+      authReplayPolicy: { methods: ['post'] },
+      headersProvider: () => ({ 'X-Sequence': String(++sequence) }),
+      onError,
+    });
+    const sent: unknown[] = [];
+    for (const message of ['first', 'last']) {
+      queueCustomHandler(async ({ headers }) => {
+        sent.push([headers.get('X-Sequence'), headers.get('Authorization')]);
+        throw { status: 401, data: message };
+      });
+    }
+    await expect(http.post('/write', 'payload')).rejects.toMatchObject({
+      response: { data: 'last' },
+    });
+    expect(sent).toEqual([
+      ['1', 'Bearer initial'],
+      ['2', 'Bearer updated'],
+    ]);
+    expect(credential.recover).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(AxiosError), { type: 'request' });
+  });
+
+  it('does not route a stream rejected by auth to general retries', async () => {
+    const { credential } = credentialFixture();
+    const shouldRetry = vi.fn(() => true);
+    const http = createHttpClient({
+      credential,
+      authReplayPolicy: { methods: 'all' },
+      retryPolicy: { maxRetries: 1, shouldRetry, retryDelay: () => 0 },
+    });
+    queueAxiosError({ status: 401 });
+    await expect(
+      http.post('/upload', new ReadableStream(), { transformRequest: [] })
+    ).rejects.toMatchObject({
+      response: { status: 401 },
+    });
+    expect(shouldRetry).not.toHaveBeenCalled();
+    expect(credential.recover).not.toHaveBeenCalled();
+  });
+
+  it('recovers opted-in business failures once and preserves vetoed responses', async () => {
+    const { credential, original } = credentialFixture();
+    const onBusinessResponse = vi.fn();
+    const shouldReplay = vi.fn(({ url }) => url !== '/pay');
+    const http = createHttpClient({
+      credential,
+      authReplayPolicy: { methods: 'all', shouldReplay },
+      shouldRefreshByResponse: ({ data }) => data === 'expired',
+      onBusinessResponse,
+    });
+    queueResponse({ status: 200, data: 'expired' });
+    expect((await http.post('/pay', 'body')).data).toBe('expired');
+    expect(credential.recover).not.toHaveBeenCalled();
+    queueResponse({ status: 200, data: 'expired' });
+    queueResponse({ status: 200, data: 'ok' });
+    expect((await http.post('/search', 'body')).data).toBe('ok');
+    expect(credential.recover).toHaveBeenCalledExactlyOnceWith(original);
+    expect(shouldReplay).toHaveBeenCalledTimes(2);
+    expect(onBusinessResponse.mock.calls.map(([response]) => response.data)).toEqual([
+      'expired',
+      'ok',
+    ]);
+  });
+
+  it('respects skip paths, custom status and SSE POST isolation under all', async () => {
+    const { credential } = credentialFixture();
+    const shouldReplay = vi.fn(() => true);
+    const http = createHttpClient({
+      credential,
+      unauthorizedStatusCode: 498,
+      skipRefreshUrls: ['/auth'],
+      authReplayPolicy: { methods: 'all', shouldReplay },
+    });
+    queueAxiosError({ status: 498 });
+    await expect(http.post('/auth/login', 'body')).rejects.toMatchObject({
+      response: { status: 498 },
+    });
+    const fetch = vi.fn(async () => new Response(null, { status: 498 }));
+    expect(await consume(http.sse, { method: 'POST', json: {}, fetch })).toBe('error');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(shouldReplay).not.toHaveBeenCalled();
+    expect(credential.recover).not.toHaveBeenCalled();
+    queueAxiosError({ status: 498 });
+    queueResponse({ status: 200, data: 'ok' });
+    expect((await http.post('/orders', 'body')).data).toBe('ok');
+    expect(shouldReplay).toHaveBeenCalledOnce();
+  });
+
   it.each(['post', 'get'])('preserves a non-replayable %s business response', async (method) => {
     const { credential } = credentialFixture();
     const onBusinessResponse = vi.fn();

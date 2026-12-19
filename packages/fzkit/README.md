@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-本文对应 `fzkit@0.4.0`。正在使用 `0.3.1` 或更早版本的项目请先看[迁移指南](#从-02x--03x-迁移)。
+本文以 `fzkit@0.4.0` 为基础，`authReplayPolicy` 尚未发布。正在使用 `0.3.1` 或更早版本的项目请先看[迁移指南](#从-02x--03x-迁移)。
 
 只用 `fzkit/session` 或 `fzkit/sse` 时安装 `fzkit` 即可。根入口、`fzkit/http-client` 和 `fzkit/axios` 需要另装 `axios@^1.7.0`。
 
@@ -69,7 +69,7 @@ const store: CredentialStore<ILogin> = {
 
 `getCredential()` 按需读取。`expiresAt` 支持毫秒时间戳、日期对象或可解析日期字符串。未提供时尝试读取 JWT 的 `exp`，只作时间提示，不校验身份。过期时间未知时不自动按时间续期。
 
-`refreshBufferMs` 默认 `0`，负数和非有限值按 `0` 处理。剩余时间小于或等于窗口时，当前读取**等待**续期完成。没有后台计时器。若新值刚写入就已进入窗口，该版本改为到期再续，避免每次读取都触发刷新。提前刷新失败会阻止本次请求发出，不保证长时间上传期间凭据始终有效。
+`refreshBufferMs` 默认 `0`，负数和非有限值按 `0` 处理。剩余时间小于或等于窗口时，当前读取**等待**续期完成。没有后台计时器。若新值刚写入就已进入窗口，该版本改为到期再续；若其过期时间已经落后于本机时钟，则改为收到服务端拒绝后再恢复，避免每次读取都触发刷新。请检查设备的系统时钟。提前刷新失败会阻止本次请求发出，不保证长时间上传期间凭据始终有效。
 
 调用 `platform.refresh()` 可主动续期。收到明确的鉴权拒绝时，传入实际发送时的原始快照 `platform.recover(used)`：当前快照被拒绝才触发刷新，迟到的拒绝可以复用更新的快照。即使 token 内容相同，成功刷新也会递增版本。同一实例的并发调用共享一次刷新。
 
@@ -132,7 +132,50 @@ const detach = attachAxiosSession(instance, platform);
 
 停用时调用 `detach()`。只绑定可信服务专用实例，挂载适配器限定为 `baseURL` 所在源，无 `baseURL` 时浏览器限同源，Node 绝对地址需先配置实例 `baseURL`。`createHttpClient` 和 SSE 只用于可信地址，不把外部输入直接作为请求 URL。
 
-两个 HTTP 入口仅对**无请求体的 GET、HEAD、OPTIONS** 自动恢复并重放一次。写请求和带请求体的 GET 保留原请求结果，应用自行决定是否重新操作。请求级显式鉴权头（含空串）和 Axios `auth` 不接管。重复 401 不会令整个凭据失效。
+### 鉴权失败后重放 HTTP 请求
+
+两个 HTTP 入口默认只对**无请求体的 GET、HEAD、OPTIONS** 恢复凭据并重放，最多一次。再次收到 401 不会令整个凭据失效。显式鉴权头（含空串）和 Axios `auth` 不由凭据接管。
+
+如果服务端保证先鉴权再执行业务，或接口允许重复提交，可以在客户端顶层设置 `authReplayPolicy: { methods: 'all' }`，允许写请求参与重放。**不提供请求级覆盖**。若只有部分接口满足条件，在顶层集中筛选即可：
+
+```ts
+import type { AuthReplayPolicy } from 'fzkit/http-client';
+
+const authReplayPolicy: AuthReplayPolicy = {
+  methods: ['GET', 'HEAD', 'OPTIONS', 'POST'],
+  shouldReplay: ({ method, url }) => method?.toUpperCase() !== 'POST' || url === '/orders/search',
+};
+
+const http = createHttpClient({ credential: platform, authReplayPolicy });
+await http.post('/orders/search', query);
+await http.post('/payment', payment);
+```
+
+已有 Axios 实例改用 `attachAxiosSession(instance, platform, { authReplayPolicy })` 挂载，原两参数调用保持默认行为。上例中只有查询 POST 可以重放，支付 POST 保留原结果。
+
+- `methods` 列表**替换**默认范围，不区分大小写；`[]` 禁用鉴权重放。显式列表与 `'all'` 均允许所选方法携带可重发的请求体。
+- `shouldReplay` 只在候选请求遇到鉴权拒绝时同步调用一次，只能缩小范围。配置后必须明确返回 `true` 才恢复。返回 `false` 不调用 `recover`，保留原响应或错误，工厂继续处理业务响应。抛错会停止恢复并向调用方传播，工厂的 `onError` 按 `request` 通知一次。
+- 按 Axios 转换后的请求体判断：字符串（含已序列化 JSON）、ArrayBuffer 及其视图、Blob/File 和标准 FormData 可以重发。一次性流、流式 multipart 和未知类型不重发。库不复制整个上传内容，**请求完成前不要修改表单、缓冲区或查询参数**。
+- 显式配置策略后，读写请求的鉴权重放都不重复执行业务请求拦截器和 `transformRequest`。两个入口会复用首次发送时 `paramsSerializer.serialize` 生成的查询串。若发现查询参数在响应返回前被改写，保留原结果；恢复期间发现变化则取消重放。未配置策略时，工厂的安全读请求仍经过原拦截器链。
+- URL 自带用户名或密码时，不使用主会话恢复。对于 `responseType: 'stream'`，决定恢复后会释放首次拒绝响应的流；策略否决时仍由调用方处理原响应流。
+- 挂载模式识别 401。工厂还支持下表的自定义鉴权状态、业务失效信号和跳过路径。鉴权拒绝不转交通用 `retryPolicy`。本策略不影响发送前续期、网络或 5xx 重试、SSE 和 WebSocket。
+
+**固定业务身份，单独更新追踪头。** 工厂重放时会再次调用 `headersProvider`。不要在其中根据当前页面状态生成租户标识或重新生成幂等键，否则同一笔操作可能落到其他租户或失去去重保障。把这些值固定在首次请求中，动态头不要覆盖同名字段：
+
+```ts
+const orders = createHttpClient({
+  credential: platform,
+  authReplayPolicy: { methods: ['POST'] },
+  headersProvider: () => ({ 'X-Trace-ID': crypto.randomUUID() }),
+});
+await orders.post('/orders', order, {
+  headers: { 'X-Tenant-ID': tenantId, 'Idempotency-Key': orderKey },
+});
+```
+
+示例假定服务端按租户和幂等键去重。退出或切换租户时仍应主动取消在途请求，不能依赖重放策略撤回已经发出的操作。
+
+### 工厂配置
 
 以下为 `createHttpClient` 配置，不适用于挂载到已有实例的适配器：
 
@@ -163,19 +206,21 @@ const http = createHttpClient({
 });
 ```
 
-| 字段                       | 默认                                                              | 说明                                                        |
-| -------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------- |
-| `retryPolicy.maxRetries`   | `0`                                                               | 最大重试次数（不含首次；向下取整；硬上限 10）               |
-| `retryPolicy.shouldRetry`  | 网络错误或 5xx（取消不重试）                                      | 是否重试                                                    |
-| `retryPolicy.retryDelay`   | 指数退避，上限 30s                                                | 重试延迟；非有限/负数按 0ms；回调抛错停止重试并走 `onError` |
-| `dedupePolicy.enabled`     | `false`                                                           | 是否启用 in-flight GET 合并                                 |
-| `dedupePolicy.generateKey` | `method:baseURL:url:stableParams:headersProvider:authFingerprint` | 合并 key                                                    |
+| 字段                       | 默认                                                   | 说明                                                        |
+| -------------------------- | ------------------------------------------------------ | ----------------------------------------------------------- |
+| `retryPolicy.maxRetries`   | `0`                                                    | 最大重试次数（不含首次；向下取整；硬上限 10）               |
+| `retryPolicy.shouldRetry`  | 网络错误或 5xx（取消不重试）                           | 是否重试                                                    |
+| `retryPolicy.retryDelay`   | 指数退避，上限 30s                                     | 重试延迟；非有限/负数按 0ms；回调抛错停止重试并走 `onError` |
+| `dedupePolicy.enabled`     | `false`                                                | 是否启用 in-flight GET 合并                                 |
+| `dedupePolicy.generateKey` | 方法、地址和解析选项、响应类型、查询、请求头和鉴权指纹 | 合并 key                                                    |
 
 补充：
 
 - 鉴权失败（`unauthorizedStatusCode`）优先于通用 `retryPolicy`。通用重试独立生效，开启前需确认网络失败或 5xx 后重复发送的业务风险。
-- dedupe 仅对 GET 生效
+- dedupe 仅对 GET 生效。绑定凭据且显式配置 `authReplayPolicy` 时，带请求体或使用 `responseType: 'stream'` 的 GET 独立发送，避免混用请求体或共享只能消费一次的响应流。
 - 请求级可用 `{ dedupePolicy: { enabled: false } }` 覆盖客户端级开关
+- 带请求体的 GET、流式响应及带自定义参数序列化器的查询不参与合并；不同响应类型或 URL 解析选项不会共用同一个默认合并键。
+- 鉴权重放要求查询能可靠核对；带 getter 等无法安全快照的参数不阻止首次请求，但不会透明重放。
 - 请求级只能覆盖 `enabled`，不能改 `generateKey`
 - dedupe 在 adapter 层生效，覆盖 `http(url)` / `http.get` / `http.request` 等入口
 - 内部 refresh / retry 在失败后 pending 已清理，可正常重放，不会自死锁

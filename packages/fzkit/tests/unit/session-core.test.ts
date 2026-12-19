@@ -58,6 +58,20 @@ it.each(['x.eyJleHAiOjF9.x', { token: 'opaque', expiresAt: 1 }])(
   }
 );
 
+it('does not loop when a refreshed expiry is already behind the local clock', async () => {
+  const refresh = vi.fn(async () => ({ token: 'new', expiresAt: 2 }));
+  const credential = createCredential({
+    store: { read: () => ({ token: 'old', expiresAt: 1 }) },
+    refresh,
+  });
+  const next = await credential.getCredential();
+  expect(next.token).toBe('new');
+  expect(await credential.getCredential()).toBe(next);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await credential.recover(next);
+  expect(refresh).toHaveBeenCalledTimes(2);
+});
+
 it('discards a late refresh after logout and rejects previous account snapshots', async () => {
   let resolve!: (token: string) => void;
   const refresh = () =>

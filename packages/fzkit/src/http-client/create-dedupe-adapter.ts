@@ -2,6 +2,7 @@ import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'ax
 import axios, { AxiosError } from 'axios';
 import type { DedupeManager, SharedPendingEntry } from './dedupe-manager';
 import type { FzkitInterceptedRequestConfigWithState } from './types/fzkit-request-config';
+import { resolveAdapter } from './utils/resolve-adapter';
 import {
   cloneDeep,
   createCanceledError,
@@ -10,11 +11,6 @@ import {
   normalizeTimeoutMs,
   subscribeCancel,
 } from './utils/common';
-
-type GetAdapter = (
-  adapters: InternalAxiosRequestConfig['adapter'],
-  config?: InternalAxiosRequestConfig
-) => AxiosAdapter;
 
 /**
  * 将 shared 错误分叉为绑定当前 consumer config 的独立错误实例。
@@ -69,16 +65,17 @@ export const createDedupeAdapter = ({
   underlyingAdapter,
   dedupeManager,
   clientDedupeEnabled,
+  captureGuard,
+  onInvalidReplay,
 }: {
   underlyingAdapter: InternalAxiosRequestConfig['adapter'];
   dedupeManager: DedupeManager;
   clientDedupeEnabled: boolean;
+  captureGuard?: (config: InternalAxiosRequestConfig) => () => boolean;
+  onInvalidReplay?: (config: InternalAxiosRequestConfig) => void;
 }): AxiosAdapter => {
-  // axios 运行时 getAdapter(adapters, config) 支持第二参；类型定义仅声明 1 参
-  const getAdapter = axios.getAdapter as GetAdapter;
-
   const dispatch = (config: InternalAxiosRequestConfig): Promise<AxiosResponse> =>
-    Promise.resolve(getAdapter(underlyingAdapter, config)(config));
+    Promise.resolve(resolveAdapter(underlyingAdapter, config)(config));
 
   const createSharedEntry = (
     config: InternalAxiosRequestConfig
@@ -94,7 +91,9 @@ export const createDedupeAdapter = ({
       timeout: 0,
     } as InternalAxiosRequestConfig;
 
+    const replayGuard = captureGuard?.(sharedConfig);
     return {
+      replayGuard,
       promise: dispatch(sharedConfig),
       controller,
       refCount: 0,
@@ -136,6 +135,12 @@ export const createDedupeAdapter = ({
         settle(() => reject(error));
       };
 
+      const settleShared = (fork: () => void) => {
+        if (settled) return;
+        if (entry.replayGuard?.() === false) onInvalidReplay?.(config);
+        settle(fork);
+      };
+
       const cleanupCancel = subscribeCancel(config, () => {
         onConsumerLeave(createCanceledError(config));
       });
@@ -152,7 +157,7 @@ export const createDedupeAdapter = ({
             onConsumerLeave(createCanceledError(config));
             return;
           }
-          settle(() =>
+          settleShared(() =>
             resolve({
               ...response,
               data: cloneDeep(response.data),
@@ -179,7 +184,7 @@ export const createDedupeAdapter = ({
             return;
           }
 
-          settle(() => reject(forkError(error, config)));
+          settleShared(() => reject(forkError(error, config)));
         }
       );
     });
@@ -191,7 +196,14 @@ export const createDedupeAdapter = ({
       clientDedupeEnabled;
 
     // Axios 在进入底层 adapter 后才根据 auth 写入 Basic 头，不能按缺失的头合并。
-    if (method !== 'get' || !enabled || config.auth) {
+    if (
+      method !== 'get' ||
+      !enabled ||
+      config.auth ||
+      config.data != null ||
+      config.responseType === 'stream' ||
+      (config.params != null && config.paramsSerializer != null)
+    ) {
       return dispatch(config);
     }
 
