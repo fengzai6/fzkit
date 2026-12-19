@@ -16,17 +16,13 @@ import { createSseHeaders } from './sse/utils';
 import type { ErrorContext, InternalAxiosRequestState } from './types/common';
 import type { HttpClientInstance, HttpClientOptions } from './types/http-client-options';
 import { allowsAuthReplay, canReplay, captureReplayGuard } from './utils/can-replay';
+import { hasUrlIdentity } from './utils/axios-url-identity';
 import { cloneDeep, createCanceledError, isCanceled } from './utils/common';
 import { cloneError, invokeOnError, normalizeError } from './utils/error';
 import { resolveRetryPolicy, shouldSkipRefresh, shouldSkipRefreshUrl } from './utils/refresh';
 import { resolveAdapter } from './utils/resolve-adapter';
 import { createReplaySender } from './utils/replay-query';
-import {
-  formatAccessToken,
-  hasUrlIdentity,
-  resolveAuthFingerprint,
-  sanitizeProviderHeaders,
-} from './utils/token';
+import { formatAccessToken, resolveAuthFingerprint, sanitizeProviderHeaders } from './utils/token';
 
 class RefreshFailure {
   constructor(readonly cause: unknown) {}
@@ -89,10 +85,7 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     underlyingAdapter: instance.defaults.adapter,
     dedupeManager: new DedupeManager(settings.dedupePolicy?.generateKey),
     clientDedupeEnabled: settings.dedupePolicy?.enabled === true,
-    isolateReplay: Boolean(credential && authReplayPolicy),
-    captureGuard: credential
-      ? (config) => captureReplayGuard(config, name, authReplayPolicy)
-      : undefined,
+    captureGuard: credential ? (config) => captureReplayGuard(config, name) : undefined,
     onInvalidReplay: (config: Request) => {
       const id = config[REQUEST_ID];
       const entry = id && prepared.get(id);
@@ -109,7 +102,24 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
   const defaultHeaders = (method: 'GET' | 'POST') => {
     const headers = new Headers();
     const defaults = instance.defaults.headers;
-    for (const source of [defaults.common, method === 'GET' ? defaults.get : defaults.post]) {
+    const methodKeys = new Set([
+      'common',
+      'delete',
+      'get',
+      'head',
+      'post',
+      'put',
+      'patch',
+      'options',
+    ]);
+    const headersAtRoot = Object.fromEntries(
+      Object.entries(defaults).filter(([key]) => !methodKeys.has(key.toLowerCase()))
+    );
+    for (const source of [
+      defaults.common,
+      method === 'GET' ? defaults.get : defaults.post,
+      headersAtRoot,
+    ]) {
       for (const [key, value] of Object.entries(source ?? {})) {
         if (value != null) headers.set(key, String(value));
       }
@@ -135,7 +145,16 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
       return {
         headers,
         explicitAuthorization: headers.has(name),
-        skipRefresh: shouldSkipRefreshUrl(skipRefreshUrls, url),
+        skipRefresh:
+          shouldSkipRefreshUrl(skipRefreshUrls, url) ||
+          shouldSkipRefreshUrl(
+            skipRefreshUrls,
+            axios.getUri({
+              url,
+              baseURL: instance.defaults.baseURL,
+              params: null,
+            })
+          ),
       };
     },
   });
@@ -179,8 +198,8 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
         ) {
           return adapter(request);
         }
-        const unchanged = captureReplayGuard(request, name, authReplayPolicy);
-        const send = authReplayPolicy ? createReplaySender(adapter, request) : adapter;
+        const unchanged = captureReplayGuard(request, name);
+        const send = createReplaySender(adapter, request);
         entry.recovery = {
           snapshot: used,
           unchanged,
@@ -223,7 +242,10 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
     if (isCanceled(config) || !recovery.unchanged())
       return reject(createCanceledError(config), 'request');
     config.__authRetried = true;
-    return replayRequest(config, authReplayPolicy ? recovery.resend : undefined);
+    return replayRequest(
+      config,
+      authReplayPolicy || config.paramsSerializer ? recovery.resend : undefined
+    );
   };
 
   const tryRecover = (config: Request, recovery: Recovery, response: AxiosResponse) => {
@@ -236,13 +258,18 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
 
   const handleResponse = async (response: AxiosResponse) => {
     const request = takePrepared(response.config);
-    if (
-      request?.recovery &&
-      canRecover(request.config) &&
-      (response.status === unauthorizedStatusCode || settings.shouldRefreshByResponse(response))
-    ) {
-      const recovery = tryRecover(request.config, request.recovery, response);
-      if (recovery) return recovery;
+    if (request?.recovery && canRecover(request.config)) {
+      let shouldRefresh: boolean;
+      try {
+        shouldRefresh =
+          response.status === unauthorizedStatusCode || settings.shouldRefreshByResponse(response);
+      } catch (error) {
+        return reject(error, 'request');
+      }
+      if (shouldRefresh) {
+        const recovery = tryRecover(request.config, request.recovery, response);
+        if (recovery) return recovery;
+      }
     }
     if (settings.onBusinessResponse) {
       try {

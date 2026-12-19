@@ -69,7 +69,7 @@ const store: CredentialStore<ILogin> = {
 
 `getCredential()` 按需读取。`expiresAt` 支持毫秒时间戳、日期对象或可解析日期字符串。未提供时尝试读取 JWT 的 `exp`，只作时间提示，不校验身份。过期时间未知时不自动按时间续期。
 
-`refreshBufferMs` 默认 `0`，负数和非有限值按 `0` 处理。剩余时间小于或等于窗口时，当前读取**等待**续期完成。没有后台计时器。若新值刚写入就已进入窗口，该版本改为到期再续，避免每次读取都触发刷新。提前刷新失败会阻止本次请求发出，不保证长时间上传期间凭据始终有效。
+`refreshBufferMs` 默认 `0`，负数和非有限值按 `0` 处理。剩余时间小于或等于窗口时，当前读取**等待**续期完成。没有后台计时器。若新值刚写入就已进入窗口，该版本改为到期再续；若其过期时间已经落后于本机时钟，则改为收到服务端拒绝后再恢复，避免每次读取都触发刷新。请检查设备的系统时钟。提前刷新失败会阻止本次请求发出，不保证长时间上传期间凭据始终有效。
 
 调用 `platform.refresh()` 可主动续期。收到明确的鉴权拒绝时，传入实际发送时的原始快照 `platform.recover(used)`：当前快照被拒绝才触发刷新，迟到的拒绝可以复用更新的快照。即使 token 内容相同，成功刷新也会递增版本。同一实例的并发调用共享一次刷新。
 
@@ -206,19 +206,21 @@ const http = createHttpClient({
 });
 ```
 
-| 字段                       | 默认                                                              | 说明                                                        |
-| -------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------- |
-| `retryPolicy.maxRetries`   | `0`                                                               | 最大重试次数（不含首次；向下取整；硬上限 10）               |
-| `retryPolicy.shouldRetry`  | 网络错误或 5xx（取消不重试）                                      | 是否重试                                                    |
-| `retryPolicy.retryDelay`   | 指数退避，上限 30s                                                | 重试延迟；非有限/负数按 0ms；回调抛错停止重试并走 `onError` |
-| `dedupePolicy.enabled`     | `false`                                                           | 是否启用 in-flight GET 合并                                 |
-| `dedupePolicy.generateKey` | `method:baseURL:url:stableParams:headersProvider:authFingerprint` | 合并 key                                                    |
+| 字段                       | 默认                                                   | 说明                                                        |
+| -------------------------- | ------------------------------------------------------ | ----------------------------------------------------------- |
+| `retryPolicy.maxRetries`   | `0`                                                    | 最大重试次数（不含首次；向下取整；硬上限 10）               |
+| `retryPolicy.shouldRetry`  | 网络错误或 5xx（取消不重试）                           | 是否重试                                                    |
+| `retryPolicy.retryDelay`   | 指数退避，上限 30s                                     | 重试延迟；非有限/负数按 0ms；回调抛错停止重试并走 `onError` |
+| `dedupePolicy.enabled`     | `false`                                                | 是否启用 in-flight GET 合并                                 |
+| `dedupePolicy.generateKey` | 方法、地址和解析选项、响应类型、查询、请求头和鉴权指纹 | 合并 key                                                    |
 
 补充：
 
 - 鉴权失败（`unauthorizedStatusCode`）优先于通用 `retryPolicy`。通用重试独立生效，开启前需确认网络失败或 5xx 后重复发送的业务风险。
 - dedupe 仅对 GET 生效。绑定凭据且显式配置 `authReplayPolicy` 时，带请求体或使用 `responseType: 'stream'` 的 GET 独立发送，避免混用请求体或共享只能消费一次的响应流。
 - 请求级可用 `{ dedupePolicy: { enabled: false } }` 覆盖客户端级开关
+- 带请求体的 GET、流式响应及带自定义参数序列化器的查询不参与合并；不同响应类型或 URL 解析选项不会共用同一个默认合并键。
+- 鉴权重放要求查询能可靠核对；带 getter 等无法安全快照的参数不阻止首次请求，但不会透明重放。
 - 请求级只能覆盖 `enabled`，不能改 `generateKey`
 - dedupe 在 adapter 层生效，覆盖 `http(url)` / `http.get` / `http.request` 等入口
 - 内部 refresh / retry 在失败后 pending 已清理，可正常重放，不会自死锁

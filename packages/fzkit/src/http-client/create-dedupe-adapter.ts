@@ -65,14 +65,12 @@ export const createDedupeAdapter = ({
   underlyingAdapter,
   dedupeManager,
   clientDedupeEnabled,
-  isolateReplay = false,
   captureGuard,
   onInvalidReplay,
 }: {
   underlyingAdapter: InternalAxiosRequestConfig['adapter'];
   dedupeManager: DedupeManager;
   clientDedupeEnabled: boolean;
-  isolateReplay?: boolean;
   captureGuard?: (config: InternalAxiosRequestConfig) => () => boolean;
   onInvalidReplay?: (config: InternalAxiosRequestConfig) => void;
 }): AxiosAdapter => {
@@ -202,7 +200,9 @@ export const createDedupeAdapter = ({
       method !== 'get' ||
       !enabled ||
       config.auth ||
-      (isolateReplay && (config.data != null || config.responseType === 'stream'))
+      config.data != null ||
+      config.responseType === 'stream' ||
+      (config.params != null && config.paramsSerializer != null)
     ) {
       return dispatch(config);
     }

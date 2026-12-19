@@ -2,6 +2,7 @@ import { createParser } from 'eventsource-parser';
 import type { Credential, CredentialSnapshot } from '../../session';
 import { DEFAULT_AUTH_HEADER } from '../constants';
 import { formatAccessToken } from '../utils/token';
+import { assertCredentialActive } from '../../session/credential-read';
 import type {
   SseCloseReason,
   SseCredentials,
@@ -237,6 +238,24 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       serverRetryMs = undefined;
 
       try {
+        // 配置级错误（非法 baseURL / resolveUrl 失败）不会因重连自愈：终态关闭
+        let finalUrl: string;
+        try {
+          const baseURL =
+            typeof dependencies.baseURL === 'function'
+              ? dependencies.baseURL()
+              : dependencies.baseURL;
+          finalUrl =
+            activeUrl ??
+            (dependencies.resolveUrl
+              ? dependencies.resolveUrl(url, options)
+              : resolveSseUrl(url, baseURL));
+        } catch (urlError) {
+          reportError(urlError);
+          return close('error');
+        }
+        activeUrl = finalUrl;
+
         const prepared = dependencies.prepareHeaders
           ? await dependencies.prepareHeaders(options, url, lastEventId)
           : {
@@ -244,11 +263,12 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
               explicitAuthorization: false,
               skipRefresh: false,
             };
+        if (isClosed() || activeAttempt !== attempt) return;
         if (prepared.terminalError !== undefined) {
           reportError(prepared.terminalError);
           return close('error');
         }
-        const headers = prepared.headers;
+        const headers = new Headers(prepared.headers);
         attempt.explicitAuthorization = prepared.explicitAuthorization;
         attempt.skipRefresh = prepared.skipRefresh;
 
@@ -260,8 +280,16 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
 
         let snapshot: CredentialSnapshot | undefined;
         const name = dependencies.accessTokenHeaderName ?? DEFAULT_AUTH_HEADER.name;
-        if (credential && !attempt.explicitAuthorization && !headers.has(name)) {
+        const fetchBase = globalThis.document?.baseURI ?? globalThis.location?.href;
+        const address = new URL(finalUrl, fetchBase ?? 'http://localhost');
+        if (fetchBase) activeUrl = address.href;
+        const acceptsSession =
+          /^https?:$/.test(address.protocol) && !address.username && !address.password;
+        if (credential && acceptsSession && !attempt.explicitAuthorization && !headers.has(name)) {
+          assertCredentialActive(credential);
           snapshot = updated ?? (await credential.getCredential());
+          if (isClosed() || activeAttempt !== attempt) return;
+          assertCredentialActive(credential);
           if (snapshot.token) {
             const prefix = dependencies.accessTokenPrefix ?? DEFAULT_AUTH_HEADER.prefix;
             headers.set(name, formatAccessToken(prefix, snapshot.token));
@@ -277,24 +305,8 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           headers.set('content-type', 'application/json');
         }
 
-        // 配置级错误（非法 baseURL / resolveUrl 失败）不会因重连自愈：终态关闭
-        let finalUrl: string;
-        try {
-          const baseURL =
-            typeof dependencies.baseURL === 'function'
-              ? dependencies.baseURL()
-              : dependencies.baseURL;
-          finalUrl = dependencies.resolveUrl
-            ? dependencies.resolveUrl(url, options)
-            : resolveSseUrl(url, baseURL);
-        } catch (urlError) {
-          reportError(urlError);
-          return close('error');
-        }
-        activeUrl = finalUrl;
-
         armConnectTimer(attempt);
-        const response = await fetchImplementation(finalUrl, {
+        const response = await fetchImplementation(fetchBase ? address.href : finalUrl, {
           method,
           body: requestBody,
           headers,
@@ -309,7 +321,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           keepalive: options.keepalive,
         });
         clearConnectTimer(attempt);
-        if (isClosed()) {
+        if (isClosed() || activeAttempt !== attempt) {
           discardBody(response);
           return;
         }
@@ -389,6 +401,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
             } catch (handlerError) {
               reportError(handlerError);
             }
+            if (isClosed() || activeAttempt !== attempt) return;
             // 游标与健康度按"处理完成"确认（无论成败）：
             // 中途断流时，未完成处理的事件可凭旧游标重放
             if (event.id !== undefined) lastEventId = event.id;
@@ -402,6 +415,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
 
         const parser = createParser({
           onEvent(event) {
+            if (isClosed() || activeAttempt !== attempt) return;
             const message: SseEvent = {
               id: event.id,
               event: event.event ?? 'message',
@@ -440,14 +454,14 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         try {
           while (state === 'open' && !fatal) {
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done || isClosed() || activeAttempt !== attempt) break;
             parser.feed(decoder.decode(value, { stream: true }));
             armIdleTimer(attempt);
             if (sequentialMessages) await drainSequential();
           }
           // flush 尾部多字节字符，避免跨 chunk 截断丢失
           const tail = decoder.decode();
-          if (tail) parser.feed(tail);
+          if (tail && !isClosed() && activeAttempt === attempt) parser.feed(tail);
           if (sequentialMessages) await drainSequential();
         } finally {
           clearIdleTimer(attempt);

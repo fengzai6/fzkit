@@ -15,7 +15,7 @@ function matchesService(baseURL: string | undefined, request: InternalAxiosReque
       baseURL: request.baseURL ?? '',
       url: request.url,
       params: null,
-      allowAbsoluteUrls: true,
+      allowAbsoluteUrls: request.allowAbsoluteUrls,
     };
     const uri = axios.getUri(address);
     const page = globalThis.location?.href;
@@ -62,8 +62,8 @@ export function attachAxiosSession(
       checkCanceled(request);
       if (snapshot.token) request.headers.set('Authorization', `Bearer ${snapshot.token}`);
       if (!canReplay(request, authReplayPolicy)) return send(request);
-      const unchanged = captureReplayGuard(request, 'Authorization', authReplayPolicy);
-      const dispatch = authReplayPolicy ? createReplaySender(send, request) : send;
+      const unchanged = captureReplayGuard(request, 'Authorization');
+      const dispatch = createReplaySender(send, request);
       let response;
       let failure;
       try {

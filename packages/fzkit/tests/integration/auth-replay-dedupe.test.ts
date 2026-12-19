@@ -99,15 +99,23 @@ it('sends GET requests with different bodies independently', async () => {
   expect(results.map((response) => response.data)).toEqual(['first', 'second']);
 });
 
-it('preserves existing GET coalescing without a replay policy', async () => {
+it('preserves bodyless GET coalescing without a replay policy', async () => {
   const credential = createCredential({ store: { read: () => 'old' }, refresh: () => 'new' });
   const client = createHttpClient({ credential, dedupePolicy: { enabled: true } });
   queueCustomHandler(async () => ({ data: 'shared' }));
-  const results = await Promise.all([
-    client.get('/search', { data: 'same' }),
-    client.get('/search', { data: 'same' }),
-  ]);
+  const results = await Promise.all([client.get('/search'), client.get('/search')]);
   expect(results.map((response) => response.data)).toEqual(['shared', 'shared']);
+});
+
+it('does not coalesce GET requests carrying data even without a replay policy', async () => {
+  const client = createHttpClient({ dedupePolicy: { enabled: true } });
+  queueCustomHandler(async (config) => ({ data: config.data }));
+  queueCustomHandler(async (config) => ({ data: config.data }));
+  const results = await Promise.all([
+    client.get('/search', { data: 'first' }),
+    client.get('/search', { data: 'second' }),
+  ]);
+  expect(results.map(({ data }) => data)).toEqual(['first', 'second']);
 });
 
 it('does not hang consumers when the shared adapter leaves unreadable headers', async () => {

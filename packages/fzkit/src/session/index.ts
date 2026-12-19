@@ -128,7 +128,14 @@ export const createCredential = <T = CredentialToken>(
     checkActive();
     const threshold = expiresAt - windowMs;
     // 新值本身已落入窗口时，本轮只按实际过期时间续期，避免连续读取不断刷新。
-    refreshAt = version > 0 && threshold <= Date.now() ? expiresAt : threshold;
+    const now = Date.now();
+    // 刷新响应若在本机时钟下已经过期，交给服务端 401 驱动恢复，避免每次读取都主动刷新。
+    refreshAt =
+      version > 0 && expiresAt <= now
+        ? Infinity
+        : version > 0 && threshold <= now
+          ? expiresAt
+          : threshold;
     current = Object.freeze({ token, version });
     issued.add(current);
     return current;

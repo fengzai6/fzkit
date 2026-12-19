@@ -3,6 +3,17 @@ import { DedupeManager } from '../../src/http-client/dedupe-manager';
 
 describe('DedupeManager', () => {
   describe('defaultGenerateKey / stableSerialize', () => {
+    it('separates response representations and URL resolution options', () => {
+      const manager = new DedupeManager();
+      const url = '/items';
+      expect(manager.getKey({ url, responseType: 'json' })).not.toBe(
+        manager.getKey({ url, responseType: 'arraybuffer' })
+      );
+      expect(manager.getKey({ url, allowAbsoluteUrls: false })).not.toBe(
+        manager.getKey({ url, allowAbsoluteUrls: true })
+      );
+    });
+
     it('params 对象键顺序不同时 key 相同', () => {
       const manager = new DedupeManager();
       const a = manager.getKey({
