@@ -1,6 +1,7 @@
 import type { AxiosRequestConfig } from 'axios';
 import { DEDUPE_AUTH_FINGERPRINT } from './constants';
 import type { InternalAxiosRequestState } from './types/common';
+import { queryBrand } from './utils/replay-query';
 
 /**
  * 共享 in-flight 请求的运行时状态。
@@ -10,6 +11,7 @@ import type { InternalAxiosRequestState } from './types/common';
 export interface SharedPendingEntry<T = unknown> {
   /** 底层网络 Promise（结果会被各 consumer fork） */
   promise: Promise<T>;
+  replayGuard?: () => boolean;
   /** 内部 AbortController：仅在 refCount 归零或 shared timeout 时 abort */
   controller: AbortController;
   /** 仍在等待结果的消费者数量 */
@@ -55,7 +57,17 @@ export class DedupeManager {
     const providerHeaders = this.stableSerialize(state.__dedupeProviderHeaders ?? null);
     // 鉴权指纹：隔离主会话 / 显式 token / 匿名 in-flight GET
     const authFingerprint = state.__dedupeAuthFingerprint ?? DEDUPE_AUTH_FINGERPRINT.none;
-    return `${method}:${baseURL}:${url}:${sortedParams}:${providerHeaders}:${authFingerprint}`;
+    return JSON.stringify([
+      method,
+      baseURL,
+      url,
+      config.allowAbsoluteUrls ?? true,
+      config.responseType ?? '',
+      config.responseEncoding ?? '',
+      sortedParams,
+      providerHeaders,
+      authFingerprint,
+    ]);
   }
 
   private stableSerialize(value: unknown): string {
@@ -75,21 +87,26 @@ export class DedupeManager {
       throw new TypeError('Circular structure in dedupe key serialization');
     }
 
-    if (value instanceof Date) {
-      return { __type: 'Date', value: value.toISOString() };
+    const brand = queryBrand(value);
+    if (brand === 'Date') {
+      return { __type: 'Date', value: Date.prototype.toISOString.call(value) };
     }
 
-    if (value instanceof URLSearchParams) {
+    if (brand === 'URLSearchParams') {
       return {
         __type: 'URLSearchParams',
-        value: Array.from(value.entries()).sort(([a], [b]) => a.localeCompare(b)),
+        value: Array.from(URLSearchParams.prototype.entries.call(value)).sort(([a], [b]) =>
+          a.localeCompare(b)
+        ),
       };
     }
 
-    if (value instanceof Set) {
+    if (brand === 'Set') {
       seen.add(value);
       try {
-        const items = Array.from(value).map((item) => this.normalizeForSerialize(item, seen));
+        const items = Array.from(Set.prototype.values.call(value), (item: unknown) =>
+          this.normalizeForSerialize(item, seen)
+        );
         return {
           __type: 'Set',
           value: items
@@ -102,10 +119,10 @@ export class DedupeManager {
       }
     }
 
-    if (value instanceof Map) {
+    if (brand === 'Map') {
       seen.add(value);
       try {
-        const entries = Array.from(value.entries()).map(
+        const entries = Array.from(Map.prototype.entries.call(value)).map(
           ([key, nested]) =>
             [
               this.normalizeForSerialize(key, seen),

@@ -12,9 +12,29 @@ Status: implemented
 
 业务对象的读写、提前刷新和快照发布顺序见[泛型存储与传输快照的边界](./2026-12-15-credential-store.md)。
 
-会话入口不引入 Axios，发布包校验从独立目录验证无 Axios 的 ESM、CJS 和类型解析。Axios 适配只自动恢复无请求体的安全读请求，避免重复写入。
+会话入口不引入 Axios，发布包校验从独立目录验证无 Axios 的 ESM、CJS 和类型解析。HTTP 工厂与已有 Axios 实例默认只自动恢复无请求体的 GET、HEAD、OPTIONS。
+
+两个 HTTP 入口只从客户端读取 `authReplayPolicy`。`methods` 选定范围，`shouldReplay` 在鉴权拒绝后进一步筛选。服务端能否保证业务未执行由应用判断，库只对可重复发送的请求体使用原快照恢复一次，不重复转换已处理的写请求体。SSE 不继承此策略。
+
+在 Axios 完成请求转换后核对实际身份、方法、地址、查询参数和请求体引用，合并请求还须检查共享发送配置。显式配置策略后，读写请求的鉴权重放都只经过内部拦截器，避免改写已筛选的地址或再次加密。未配置策略的安全读请求沿用原拦截器链。确认丢弃拒绝响应时，在等待续期前释放响应流；保留原结果时由调用方消费。
+
+两个 HTTP 入口用属性描述符核对 `paramsSerializer` 的实例字段和原型方法，遇到无法安全读取的访问器时保留首次结果。自定义 `serialize` 复用首次生成的查询串，原配置和适配器收到的临时配置都参与校验。收到响应时发现改动则保留原结果，等待续期时发现改动则取消重放。
+
+查询快照和默认合并键通过原生方法识别跨 realm 的 `Date`、`URLSearchParams`、`Map` 和 `Set`。重放按原顺序检查条目和嵌套值，避免改变请求含义。默认合并键按查询参数名、Map 键或 Set 元素稳定排序，同名查询参数保留相对顺序。
+
+HTTP 工厂和 `http.sse()` 用实发地址的路径匹配 `skipRefreshUrls`，忽略查询串和片段。同源且路径以完整的 `baseURL` 路径段开头时，也匹配去掉该前缀的路径。HTTP 由 Axios 拼接地址，空地址或省略地址时使用完整的 `baseURL`。SSE 保留传入的绝对地址，普通重连重新解析动态地址，鉴权恢复复用本次被拒的目标。
+
+SSE 默认头按 `common`、当前方法、顶层头的顺序覆盖。方法分组只用于选取请求头，`false` 和 `null` 会清除低优先级的同名头。鉴权头显式设为 `false` 时跳过凭据注入。
+
+重放时重新获取动态追踪头，并在等待结束后检查会话是否仍有效。租户、幂等键等业务标识应由应用在首次请求时固定，不从可变化的全局状态重新生成。为避免复制整个上传缓冲区，调用方在请求完成前不得修改可变请求体。
+
+## Testing
+
+在仓库根目录运行 `yarn workspace fzkit test tests/unit/refresh.test.ts tests/unit/replay-query.test.ts tests/integration/auth-replay-boundaries.test.ts tests/integration/credential-transport.test.ts tests/integration/sse.test.ts`，覆盖路径边界、跨 realm 查询与合并、两入口序列化器变化、默认头和重连地址。
 
 ## Alternatives considered
+
+默认允许全部方法能减少接入配置，但会让现有项目在升级后重发写操作。逐请求覆盖便于声明例外，却使同一服务的规则分散在调用点。客户端统一筛选可以让共享凭据的不同服务各自决定是否重放。
 
 凭据模式下 SSE 续期失败时，自动重连能减少短时断网的影响，但 `Credential` 不区分可恢复失败与已清理状态。由订阅的 `onError` 接收原始原因并关闭该订阅，应用按业务决定是否重试，避免误用建连 401、重复上报或持续重试失效凭据。
 

@@ -5,6 +5,7 @@ import { createSseClient, type SseOptions } from '../../src/sse';
 import type { Credential } from '../../src/session';
 import { createCredential } from '../../src/session';
 import { queueAxiosError, queueCustomHandler, queueResponse } from '../test-utils/http-test-server';
+import { createFetchSequence } from '../test-utils/sse-test-utils';
 
 function credentialFixture(cookie = false) {
   const original = { token: cookie ? null : 'initial', version: 0 };
@@ -25,6 +26,152 @@ function consume(sse: ReturnType<typeof createSseClient>, options: SseOptions) {
 }
 
 describe('credential transport', () => {
+  it('refreshes dynamic headers and reports a repeated write rejection once', async () => {
+    const { credential } = credentialFixture();
+    const onError = vi.fn();
+    let sequence = 0;
+    const http = createHttpClient({
+      credential,
+      authReplayPolicy: { methods: ['post'] },
+      headersProvider: () => ({ 'X-Sequence': String(++sequence) }),
+      onError,
+    });
+    const sent: unknown[] = [];
+    for (const message of ['first', 'last']) {
+      queueCustomHandler(async ({ headers }) => {
+        sent.push([headers.get('X-Sequence'), headers.get('Authorization')]);
+        throw { status: 401, data: message };
+      });
+    }
+    await expect(http.post('/write', 'payload')).rejects.toMatchObject({
+      response: { data: 'last' },
+    });
+    expect(sent).toEqual([
+      ['1', 'Bearer initial'],
+      ['2', 'Bearer updated'],
+    ]);
+    expect(credential.recover).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(AxiosError), { type: 'request' });
+  });
+
+  it('does not route a stream rejected by auth to general retries', async () => {
+    const { credential } = credentialFixture();
+    const shouldRetry = vi.fn(() => true);
+    const http = createHttpClient({
+      credential,
+      authReplayPolicy: { methods: 'all' },
+      retryPolicy: { maxRetries: 1, shouldRetry, retryDelay: () => 0 },
+    });
+    queueAxiosError({ status: 401 });
+    await expect(
+      http.post('/upload', new ReadableStream(), { transformRequest: [] })
+    ).rejects.toMatchObject({
+      response: { status: 401 },
+    });
+    expect(shouldRetry).not.toHaveBeenCalled();
+    expect(credential.recover).not.toHaveBeenCalled();
+  });
+
+  it('recovers opted-in business failures once and preserves vetoed responses', async () => {
+    const { credential, original } = credentialFixture();
+    const onBusinessResponse = vi.fn();
+    const shouldReplay = vi.fn(({ url }) => url !== '/pay');
+    const http = createHttpClient({
+      credential,
+      authReplayPolicy: { methods: 'all', shouldReplay },
+      shouldRefreshByResponse: ({ data }) => data === 'expired',
+      onBusinessResponse,
+    });
+    queueResponse({ status: 200, data: 'expired' });
+    expect((await http.post('/pay', 'body')).data).toBe('expired');
+    expect(credential.recover).not.toHaveBeenCalled();
+    queueResponse({ status: 200, data: 'expired' });
+    queueResponse({ status: 200, data: 'ok' });
+    expect((await http.post('/search', 'body')).data).toBe('ok');
+    expect(credential.recover).toHaveBeenCalledExactlyOnceWith(original);
+    expect(shouldReplay).toHaveBeenCalledTimes(2);
+    expect(onBusinessResponse.mock.calls.map(([response]) => response.data)).toEqual([
+      'expired',
+      'ok',
+    ]);
+  });
+
+  it.each([
+    ['/v1/auth', '/auth/login'],
+    ['/auth', '/auth/login'],
+    ['/auth', 'https://api.example/v1/auth/login?next=/home#form'],
+  ])('HTTP 和 SSE 按 %s 跳过 %s 的鉴权恢复', async (skip, url) => {
+    const { credential } = credentialFixture();
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.example/v1' },
+      credential,
+      skipRefreshUrls: [skip],
+    });
+    queueResponse({ status: 401, data: 'original' });
+    queueResponse({ status: 200, data: 'unexpected' });
+    const response = await http.get(url);
+    const fetch = vi.fn(async () => new Response(null, { status: 401 }));
+    await new Promise((resolve) => http.sse(url, { fetch, reconnect: false, onClose: resolve }));
+    expect(response.status).toBe(401);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(credential.recover).not.toHaveBeenCalled();
+  });
+
+  it.each([{ url: '' }, {}])(
+    'HTTP 空地址或省略地址时按完整 baseURL 跳过恢复 %o',
+    async (config) => {
+      const { credential } = credentialFixture();
+      const http = createHttpClient({
+        axiosConfig: { baseURL: 'https://api.example/v1/auth/login' },
+        credential,
+        skipRefreshUrls: ['/v1/auth'],
+      });
+      queueResponse({ status: 401, data: 'original' });
+      queueResponse({ status: 200, data: 'unexpected' });
+      const result = await http.request({ method: 'get', ...config });
+      expect(result.status).toBe(401);
+      expect(credential.recover).not.toHaveBeenCalled();
+    }
+  );
+
+  it('http.sse 保留绝对地址，按实发路径跳过恢复', async () => {
+    const { credential } = credentialFixture();
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.example/v1', allowAbsoluteUrls: false },
+      credential,
+      skipRefreshUrls: ['/auth'],
+    });
+    const fetch = createFetchSequence([new Response(null, { status: 401 })]);
+    const url = 'https://other.example/auth/login';
+    await new Promise((resolve) => http.sse(url, { fetch, reconnect: false, onClose: resolve }));
+    expect(fetch.mock.calls.map(([target]) => target)).toEqual([url]);
+    expect(credential.recover).not.toHaveBeenCalled();
+  });
+
+  it('respects skip paths, custom status and SSE POST isolation under all', async () => {
+    const { credential } = credentialFixture();
+    const shouldReplay = vi.fn(() => true);
+    const http = createHttpClient({
+      credential,
+      unauthorizedStatusCode: 498,
+      skipRefreshUrls: ['/auth'],
+      authReplayPolicy: { methods: 'all', shouldReplay },
+    });
+    queueAxiosError({ status: 498 });
+    await expect(http.post('/auth/login', 'body')).rejects.toMatchObject({
+      response: { status: 498 },
+    });
+    const fetch = vi.fn(async () => new Response(null, { status: 498 }));
+    expect(await consume(http.sse, { method: 'POST', json: {}, fetch })).toBe('error');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(shouldReplay).not.toHaveBeenCalled();
+    expect(credential.recover).not.toHaveBeenCalled();
+    queueAxiosError({ status: 498 });
+    queueResponse({ status: 200, data: 'ok' });
+    expect((await http.post('/orders', 'body')).data).toBe('ok');
+    expect(shouldReplay).toHaveBeenCalledOnce();
+  });
+
   it.each(['post', 'get'])('preserves a non-replayable %s business response', async (method) => {
     const { credential } = credentialFixture();
     const onBusinessResponse = vi.fn();

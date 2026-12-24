@@ -6,6 +6,16 @@
 import type { CancelToken, InternalAxiosRequestConfig } from 'axios';
 import axios, { AxiosError } from 'axios';
 
+export function hasNativeBrand(probe: (() => unknown) | undefined): boolean {
+  if (!probe) return false;
+  try {
+    probe();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 type CancelTokenLike = CancelToken & {
   subscribe?: (listener: (reason?: unknown) => void) => void;
   unsubscribe?: (listener: (reason?: unknown) => void) => void;
@@ -88,13 +98,4 @@ export const subscribeCancel = (
       cancelToken.unsubscribe(cancelListener);
     }
   };
-};
-
-/**
- * 过滤对象中的显式 undefined，避免覆盖默认值。
- */
-export const omitUndefinedOptions = <T extends Record<string, unknown>>(options: T): Partial<T> => {
-  return Object.fromEntries(
-    Object.entries(options).filter(([, value]) => value !== undefined)
-  ) as Partial<T>;
 };

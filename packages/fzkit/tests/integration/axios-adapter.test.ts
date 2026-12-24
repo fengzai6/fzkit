@@ -1,6 +1,8 @@
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { attachAxiosSession } from '../../src/axios';
+import { createHttpClient } from '../../src/http-client';
+import { createCredential } from '../../src/session';
 import { queueAxiosError, queueCustomHandler, queueResponse } from '../test-utils/http-test-server';
 
 function setup(token: string | null = 'old', client = axios.create()) {
@@ -16,6 +18,32 @@ function setup(token: string | null = 'old', client = axios.create()) {
 }
 
 describe('attachAxiosSession', () => {
+  it('与 HTTP 工厂共享写请求的续期，但各自只重放一次', async () => {
+    const refresh = vi.fn(() => 'fresh');
+    const credential = createCredential({ store: { read: () => 'old' }, refresh });
+    const authReplayPolicy = { methods: 'all' } as const;
+    const http = createHttpClient({ credential, authReplayPolicy });
+    const client = axios.create();
+    attachAxiosSession(client, credential, { authReplayPolicy });
+    const sent: string[] = [];
+    for (let attempt = 0; attempt < 4; attempt++) {
+      queueCustomHandler(async (config) => {
+        const auth = config.headers.get('Authorization');
+        sent.push(`${config.url}:${auth}`);
+        if (auth === 'Bearer old') throw { status: 401 };
+        return { status: 200 };
+      });
+    }
+    await Promise.all([http.post('/orders', 'one'), client.put('/account', 'two')]);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(sent.sort()).toEqual([
+      '/account:Bearer fresh',
+      '/account:Bearer old',
+      '/orders:Bearer fresh',
+      '/orders:Bearer old',
+    ]);
+  });
+
   it('使用请求原始快照恢复，重放不会重复执行实例拦截器', async () => {
     const { client, credential, snapshot } = setup();
     const response = vi.fn((value) => value);

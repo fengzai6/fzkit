@@ -1,16 +1,11 @@
-import axios, {
-  type AxiosAdapter,
-  type AxiosInstance,
-  type InternalAxiosRequestConfig,
-} from 'axios';
+import axios, { AxiosHeaders, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
 import type { Credential } from '../session';
-import { canReplay } from '../http-client/utils/can-replay';
+import { assertCredentialActive } from '../session/credential-read';
+import type { AuthReplayPolicy } from '../http-client/types/http-client-options';
+import { allowsAuthReplay, canReplay, createReplaySender } from '../http-client/utils/can-replay';
+import { resolveAdapter } from '../http-client/utils/resolve-adapter';
 
-// 新版 Axios 的 fetch adapter 按请求读取 env，公开类型仍只声明了首个参数。
-const resolveAdapter: (
-  adapter: InternalAxiosRequestConfig['adapter'],
-  config: InternalAxiosRequestConfig
-) => AxiosAdapter = axios.getAdapter;
+export type { AuthReplayPolicy };
 
 function matchesService(baseURL: string | undefined, request: InternalAxiosRequestConfig) {
   try {
@@ -19,7 +14,7 @@ function matchesService(baseURL: string | undefined, request: InternalAxiosReque
       baseURL: request.baseURL ?? '',
       url: request.url,
       params: null,
-      allowAbsoluteUrls: true,
+      allowAbsoluteUrls: request.allowAbsoluteUrls,
     };
     const uri = axios.getUri(address);
     const page = globalThis.location?.href;
@@ -47,7 +42,11 @@ function checkCanceled(config: InternalAxiosRequestConfig) {
 }
 
 /** 绑定到可信服务专用实例。刷新请求应使用未绑定该凭据的实例。 */
-export function attachAxiosSession(instance: AxiosInstance, credential: Credential): () => void {
+export function attachAxiosSession(
+  instance: AxiosInstance,
+  credential: Credential,
+  { authReplayPolicy }: { authReplayPolicy?: AuthReplayPolicy } = {}
+): () => void {
   const baseURL = instance.defaults.baseURL;
   const id = instance.interceptors.request.use((config) => {
     const original = config.adapter ?? axios.defaults.adapter;
@@ -61,21 +60,32 @@ export function attachAxiosSession(instance: AxiosInstance, credential: Credenti
       const snapshot = await credential.getCredential();
       checkCanceled(request);
       if (snapshot.token) request.headers.set('Authorization', `Bearer ${snapshot.token}`);
-      if (!canReplay(request)) return send(request);
-
+      if (!canReplay(request, authReplayPolicy)) return send(request);
+      const { dispatch, unchanged } = createReplaySender(send, request, 'Authorization');
+      let response;
+      let failure;
       try {
-        const response = await send(request);
+        response = await dispatch(request);
         if (response.status !== 401) return response;
       } catch (error) {
         if (!axios.isAxiosError(error) || error.response?.status !== 401) throw error;
+        response = error.response;
+        failure = error;
       }
 
+      if (!unchanged() || !allowsAuthReplay(request, response, authReplayPolicy)) {
+        if (failure) throw failure;
+        return response;
+      }
       checkCanceled(request);
       const next = await credential.recover(snapshot);
       checkCanceled(request);
+      assertCredentialActive(credential);
+      if (!unchanged()) throw new axios.CanceledError('Request changed during recovery', request);
+      request.headers = AxiosHeaders.from(request.headers);
       if (next.token) request.headers.set('Authorization', `Bearer ${next.token}`);
       else request.headers.delete('Authorization');
-      return send(request);
+      return dispatch(request);
     };
     return config;
   });

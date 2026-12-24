@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -35,7 +35,7 @@ const REQUIRED_FILES = [
 
 const require = createRequire(import.meta.url);
 
-// Exercise the published archive outside the monorepo. No peer or ambient DOM types.
+// Exercise the published archive outside the monorepo without Axios.
 function checkStandaloneSession(dir, archive) {
   const packageDir = join(dir, 'node_modules', 'fzkit');
   mkdirSync(packageDir, { recursive: true });
@@ -77,6 +77,43 @@ function checkStandaloneSession(dir, archive) {
     execFileSync(process.execPath, [`--input-type=${mode}`, '-e', script], {
       cwd: dir,
       stdio: 'inherit',
+    });
+  }
+}
+
+function checkStandaloneSse(dir) {
+  const parserPackage = dirname(require.resolve('eventsource-parser/package.json'));
+  cpSync(parserPackage, join(dir, 'node_modules', 'eventsource-parser'), { recursive: true });
+  const consumerDir = join(dir, 'sse-consumer');
+  mkdirSync(consumerDir);
+  for (const ext of ['cts', 'mts']) {
+    writeFileSync(
+      join(consumerDir, `consumer.${ext}`),
+      "import { createSseClient, SseError } from 'fzkit/sse'; void createSseClient; void SseError;"
+    );
+  }
+  writeFileSync(
+    join(consumerDir, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        module: 'NodeNext',
+        target: 'ES2022',
+        lib: ['ES2022', 'DOM', 'DOM.Iterable'],
+        types: [],
+        strict: true,
+        noEmit: true,
+      },
+    })
+  );
+  execFileSync('yarn', ['tsc', '-p', consumerDir], { cwd: PACKAGE_ROOT, stdio: 'inherit' });
+  for (const mode of ['module', 'commonjs']) {
+    const load = mode === 'module' ? "await import('fzkit/sse')" : "require('fzkit/sse')";
+    const script = `const { createSseClient, SseError } = ${load};
+      if (typeof createSseClient !== 'function' || typeof SseError !== 'function') throw Error('Missing SSE exports');`;
+    execFileSync(process.execPath, [`--input-type=${mode}`, '-e', script], {
+      cwd: consumerDir,
+      stdio: 'inherit',
+      env: { ...process.env, NODE_PATH: '', NODE_OPTIONS: '' },
     });
   }
 }
@@ -136,6 +173,7 @@ try {
 
   assert.deepEqual(unexpectedFiles, [], 'npm 包包含白名单之外的文件');
   checkStandaloneSession(cacheDir, join(cacheDir, packed.filename));
+  checkStandaloneSse(cacheDir);
 } finally {
   rmSync(cacheDir, { recursive: true, force: true });
 }

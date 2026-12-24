@@ -77,11 +77,17 @@ export interface RetryPolicy {
   retryDelay?: (retryCount: number) => number;
 }
 
+export type AuthReplayPolicy = {
+  methods?: 'all' | readonly string[];
+  shouldReplay?: (config: Readonly<AxiosRequestConfig>) => boolean;
+};
+
 export type HttpClientOptions = {
   [Key in (typeof LEGACY_HTTP_CLIENT_OPTIONS)[number]]?: never;
 } & {
   axiosConfig?: AxiosRequestConfig;
   credential?: Credential;
+  authReplayPolicy?: AuthReplayPolicy;
 
   /**
    * access token 注入到请求头时使用的字段名。
@@ -120,7 +126,6 @@ export type HttpClientOptions = {
    *
    * 典型场景：
    * - 请求追踪：`{ 'x-trace-id': crypto.randomUUID() }`
-   * - 业务标识：从 store 读取 `{ 'x-tenant-id': tenantId }`
    *
    * 注意：
    * - 不得提供 `accessTokenHeaderName`（大小写不敏感）；若返回同名 header 会被静默忽略

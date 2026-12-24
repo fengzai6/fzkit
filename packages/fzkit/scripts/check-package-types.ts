@@ -4,6 +4,7 @@ import { createCredential, type CredentialStore, type CredentialOptions } from '
 import { createSseClient, type SseSubscription } from 'fzkit/sse';
 import { createHttpClient } from 'fzkit';
 import {
+  type AuthReplayPolicy,
   type BusinessResponseResult,
   type DedupePolicy,
   type ErrorContext,
@@ -62,6 +63,15 @@ createCredential<Login>(options);
 createCredential({ cookie: true, refresh: async () => {} });
 const shared: HttpClientInstance = createHttpClient({ credential });
 const detach: () => void = attachAxiosSession(axios.create(), credential);
+const authReplayPolicy: AuthReplayPolicy = {
+  methods: ['GET', 'POST'] as const,
+  shouldReplay: ({ url }) => url === '/orders/search',
+};
+createHttpClient({ credential, authReplayPolicy });
+createHttpClient({ credential, authReplayPolicy: { methods: 'all' } });
+attachAxiosSession(axios.create(), credential, { authReplayPolicy });
+type RequestPolicyKey = Extract<keyof FzkitAxiosRequestConfig, 'authReplayPolicy'>;
+true satisfies [RequestPolicyKey] extends [never] ? true : false;
 const subscribe = createSseClient({ credential });
 const stream: SseSubscription = subscribe('/events', { onMessage() {} });
 void shared;
@@ -73,6 +83,8 @@ const mixed = { credential, ...legacy };
 type MustReject<Options> = Options extends HttpClientOptions ? never : true;
 true satisfies MustReject<typeof legacy>;
 true satisfies MustReject<typeof mixed>;
+true satisfies MustReject<{ authReplayPolicy: { methods: 'post' } }>;
+true satisfies MustReject<{ authReplayPolicy: { shouldReplay: () => Promise<boolean> } }>;
 
 // @ts-expect-error 自定义业务对象必须提供 resolve
 createCredential({ store, refresh: read });

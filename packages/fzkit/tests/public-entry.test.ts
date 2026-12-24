@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import * as rootEntry from '../src';
 import * as httpClientEntry from '../src/http-client';
 import * as sseEntry from '../src/sse';
+import * as axiosEntry from '../src/axios';
+import * as sessionEntry from '../src/session';
+import type { AuthReplayPolicy as AxiosAuthReplayPolicy } from '../src/axios';
 import type {
+  AuthReplayPolicy,
   BusinessResponseResult,
   DedupePolicy,
   ErrorContext,
@@ -22,6 +26,7 @@ import type {
 import type { CreateSseClientDependencies, SsePreparedRequest } from '../src/sse';
 
 type PublicHttpClientTypes = [
+  AuthReplayPolicy,
   BusinessResponseResult,
   DedupePolicy,
   ErrorContext,
@@ -46,6 +51,14 @@ const SSE_RUNTIME_EXPORTS = ['SseError', 'createSseClient'];
 type PublicSseTypes = [CreateSseClientDependencies, SsePreparedRequest];
 
 describe('public entries', () => {
+  it('preserves session and Axios public exports and their replay policy type', () => {
+    expect(Object.keys(sessionEntry).sort()).toEqual(['createCredential', 'createSession']);
+    expect(Object.keys(axiosEntry).sort()).toEqual(['attachAxiosSession']);
+    const policy: AuthReplayPolicy = { methods: ['get'] };
+    const adapterPolicy: AxiosAuthReplayPolicy = policy;
+    expect(adapterPolicy.methods).toEqual(['get']);
+  });
+
   it('根入口只公开 createHttpClient', () => {
     expect(Object.keys(rootEntry).sort()).toEqual(ROOT_RUNTIME_EXPORTS);
   });
