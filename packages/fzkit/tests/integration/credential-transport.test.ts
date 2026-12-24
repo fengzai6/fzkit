@@ -5,6 +5,7 @@ import { createSseClient, type SseOptions } from '../../src/sse';
 import type { Credential } from '../../src/session';
 import { createCredential } from '../../src/session';
 import { queueAxiosError, queueCustomHandler, queueResponse } from '../test-utils/http-test-server';
+import { createFetchSequence } from '../test-utils/sse-test-utils';
 
 function credentialFixture(cookie = false) {
   const original = { token: cookie ? null : 'initial', version: 0 };
@@ -93,6 +94,58 @@ describe('credential transport', () => {
       'expired',
       'ok',
     ]);
+  });
+
+  it.each([
+    ['/v1/auth', '/auth/login'],
+    ['/auth', '/auth/login'],
+    ['/auth', 'https://api.example/v1/auth/login?next=/home#form'],
+  ])('HTTP 和 SSE 按 %s 跳过 %s 的鉴权恢复', async (skip, url) => {
+    const { credential } = credentialFixture();
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.example/v1' },
+      credential,
+      skipRefreshUrls: [skip],
+    });
+    queueResponse({ status: 401, data: 'original' });
+    queueResponse({ status: 200, data: 'unexpected' });
+    const response = await http.get(url);
+    const fetch = vi.fn(async () => new Response(null, { status: 401 }));
+    await new Promise((resolve) => http.sse(url, { fetch, reconnect: false, onClose: resolve }));
+    expect(response.status).toBe(401);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(credential.recover).not.toHaveBeenCalled();
+  });
+
+  it.each([{ url: '' }, {}])(
+    'HTTP 空地址或省略地址时按完整 baseURL 跳过恢复 %o',
+    async (config) => {
+      const { credential } = credentialFixture();
+      const http = createHttpClient({
+        axiosConfig: { baseURL: 'https://api.example/v1/auth/login' },
+        credential,
+        skipRefreshUrls: ['/v1/auth'],
+      });
+      queueResponse({ status: 401, data: 'original' });
+      queueResponse({ status: 200, data: 'unexpected' });
+      const result = await http.request({ method: 'get', ...config });
+      expect(result.status).toBe(401);
+      expect(credential.recover).not.toHaveBeenCalled();
+    }
+  );
+
+  it('http.sse 保留绝对地址，按实发路径跳过恢复', async () => {
+    const { credential } = credentialFixture();
+    const http = createHttpClient({
+      axiosConfig: { baseURL: 'https://api.example/v1', allowAbsoluteUrls: false },
+      credential,
+      skipRefreshUrls: ['/auth'],
+    });
+    const fetch = createFetchSequence([new Response(null, { status: 401 })]);
+    const url = 'https://other.example/auth/login';
+    await new Promise((resolve) => http.sse(url, { fetch, reconnect: false, onClose: resolve }));
+    expect(fetch.mock.calls.map(([target]) => target)).toEqual([url]);
+    expect(credential.recover).not.toHaveBeenCalled();
   });
 
   it('respects skip paths, custom status and SSE POST isolation under all', async () => {

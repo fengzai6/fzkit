@@ -20,6 +20,26 @@ describe('shouldSkipRefresh', () => {
     expect(shouldSkipRefreshUrl(['/auth'], '/authorization')).toBe(false);
   });
 
+  it.each([
+    ['https://api.example:443/v1/auth?next=/home#form', true],
+    ['https://api.example/v10/auth/login', false],
+    ['https://other.example/v1/auth/login', false],
+    ['https://api.example/v1/users/auth/login', false],
+    ['https://api.example/v1/authorization', false],
+  ] as const)('只按同源的完整基础路径段剥离前缀 %s', (url, expected) => {
+    const config = createRequestConfig({ baseURL: 'https://api.example/v1/', url });
+    expect(shouldSkipRefresh(['/auth'], config)).toBe(expected);
+  });
+
+  it('禁止绝对地址覆盖时按 Axios 实际拼接的路径判断', () => {
+    const config = createRequestConfig({
+      baseURL: 'https://api.example/v1',
+      url: 'https://other.example/auth/login',
+      allowAbsoluteUrls: false,
+    });
+    expect(shouldSkipRefresh(['/auth'], config)).toBe(false);
+  });
+
   it('config 为 undefined → false', () => {
     expect(shouldSkipRefresh(['/auth'], undefined)).toBe(false);
   });

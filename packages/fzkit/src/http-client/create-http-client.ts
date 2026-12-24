@@ -15,13 +15,17 @@ import { createSseClient } from './sse/create-sse-client';
 import { createSseHeaders } from './sse/utils';
 import type { ErrorContext, InternalAxiosRequestState } from './types/common';
 import type { HttpClientInstance, HttpClientOptions } from './types/http-client-options';
-import { allowsAuthReplay, canReplay, captureReplayGuard } from './utils/can-replay';
+import {
+  allowsAuthReplay,
+  canReplay,
+  captureReplayGuard,
+  createReplaySender,
+} from './utils/can-replay';
 import { hasUrlIdentity } from './utils/axios-url-identity';
 import { cloneDeep, createCanceledError, isCanceled } from './utils/common';
 import { cloneError, invokeOnError, normalizeError } from './utils/error';
 import { resolveRetryPolicy, shouldSkipRefresh, shouldSkipRefreshUrl } from './utils/refresh';
 import { resolveAdapter } from './utils/resolve-adapter';
-import { createReplaySender } from './utils/replay-query';
 import { formatAccessToken, resolveAuthFingerprint, sanitizeProviderHeaders } from './utils/token';
 
 class RefreshFailure {
@@ -100,64 +104,60 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
   const providerHeaders = async () => sanitizeProviderHeaders(await headersProvider?.(), name);
 
   const defaultHeaders = (method: 'GET' | 'POST') => {
-    const headers = new Headers();
+    const headers = new AxiosHeaders();
     const defaults = instance.defaults.headers;
-    const methodKeys = new Set([
-      'common',
-      'delete',
-      'get',
-      'head',
-      'post',
-      'put',
-      'patch',
-      'options',
-    ]);
-    const headersAtRoot = Object.fromEntries(
-      Object.entries(defaults).filter(([key]) => !methodKeys.has(key.toLowerCase()))
-    );
     for (const source of [
       defaults.common,
       method === 'GET' ? defaults.get : defaults.post,
-      headersAtRoot,
+      defaults,
     ]) {
       for (const [key, value] of Object.entries(source ?? {})) {
-        if (value != null) headers.set(key, String(value));
+        // 顶层对象是 common 和各方法的分组，数组是有效头值。
+        if (
+          source === defaults &&
+          value !== null &&
+          typeof value === 'object' &&
+          !Array.isArray(value)
+        )
+          continue;
+        headers.set(key, value, true);
       }
     }
     return headers;
   };
 
-  instance.sse = createSseClient({
-    credential,
-    accessTokenHeaderName: name,
-    accessTokenPrefix: prefix,
-    defaultCredentials: instance.defaults.withCredentials === true ? 'include' : undefined,
-    resolveUrl: (url, stream) =>
-      axios.getUri({ url, baseURL: instance.defaults.baseURL, params: stream.params }),
-    isUnauthorized: (status) => status === unauthorizedStatusCode,
-    prepareHeaders: async (stream, url, lastEventId) => {
-      const headers = createSseHeaders({
-        defaultHeaders: defaultHeaders(stream.method ?? 'GET'),
-        optionHeaders: stream.headers,
-        providerHeaders: await providerHeaders(),
-        lastEventId,
-      });
-      return {
-        headers,
-        explicitAuthorization: headers.has(name),
-        skipRefresh:
-          shouldSkipRefreshUrl(skipRefreshUrls, url) ||
-          shouldSkipRefreshUrl(
-            skipRefreshUrls,
-            axios.getUri({
-              url,
-              baseURL: instance.defaults.baseURL,
-              params: null,
-            })
-          ),
-      };
-    },
-  });
+  const defaultCredentials = instance.defaults.withCredentials === true ? 'include' : undefined;
+  instance.sse = (url, options) => {
+    let skipRefresh = false;
+    const subscribe = createSseClient({
+      credential,
+      accessTokenHeaderName: name,
+      accessTokenPrefix: prefix,
+      defaultCredentials,
+      resolveUrl: (path, stream) => {
+        const { baseURL } = instance.defaults;
+        const target = axios.getUri({ url: path, baseURL, params: stream.params });
+        skipRefresh = shouldSkipRefreshUrl(skipRefreshUrls, target, baseURL);
+        return target;
+      },
+      isUnauthorized: (status) => status === unauthorizedStatusCode,
+      prepareHeaders: async (stream, _url, lastEventId) => {
+        const defaults = defaultHeaders(stream.method ?? 'GET');
+        const headers = createSseHeaders({
+          defaultHeaders: defaults.toJSON(true),
+          optionHeaders: stream.headers,
+          providerHeaders: await providerHeaders(),
+          lastEventId,
+        });
+        return {
+          headers,
+          explicitAuthorization: headers.has(name) || defaults.get(name) === false,
+          skipRefresh,
+        };
+      },
+    });
+    return subscribe(url, options);
+  };
 
   const prepareRequest = async (config: Request) => {
     const headers = AxiosHeaders.from(config.headers);
@@ -198,8 +198,7 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
         ) {
           return adapter(request);
         }
-        const unchanged = captureReplayGuard(request, name);
-        const send = createReplaySender(adapter, request);
+        const { dispatch: send, unchanged } = createReplaySender(adapter, request, name);
         entry.recovery = {
           snapshot: used,
           unchanged,

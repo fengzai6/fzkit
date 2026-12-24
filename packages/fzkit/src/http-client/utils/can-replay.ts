@@ -1,18 +1,20 @@
 import {
   AxiosHeaders,
+  type AxiosAdapter,
   type AxiosRequestConfig,
   type AxiosResponse,
   type InternalAxiosRequestConfig,
 } from 'axios';
 import type { AuthReplayPolicy } from '../types/http-client-options';
-import { createCanceledError, isCanceled } from './common';
-import { captureQuery } from './replay-query';
+import { createCanceledError, hasNativeBrand, isCanceled } from './common';
+import { captureQuery, captureSerializer } from './replay-query';
 
 const READ_METHODS = ['get', 'head', 'options'];
 
 export function captureReplayGuard(config: InternalAxiosRequestConfig, header: string) {
   const { data, url, baseURL, allowAbsoluteUrls, params, paramsSerializer } = config;
   const queryUnchanged = captureQuery(params);
+  const serializerUnchanged = captureSerializer(paramsSerializer);
   const method = config.method?.toLowerCase();
   const identity = config.headers.get(header);
   return () => {
@@ -25,6 +27,7 @@ export function captureReplayGuard(config: InternalAxiosRequestConfig, header: s
         config.allowAbsoluteUrls === allowAbsoluteUrls &&
         config.params === params &&
         config.paramsSerializer === paramsSerializer &&
+        serializerUnchanged() &&
         queryUnchanged() &&
         config.data === data &&
         AxiosHeaders.from(config.headers).get(header) === identity
@@ -35,14 +38,34 @@ export function captureReplayGuard(config: InternalAxiosRequestConfig, header: s
   };
 }
 
-function hasNativeBrand(probe: (() => unknown) | undefined): boolean {
-  if (!probe) return false;
-  try {
-    probe();
-    return true;
-  } catch {
-    return false;
-  }
+export function createReplaySender(
+  send: AxiosAdapter,
+  config: InternalAxiosRequestConfig,
+  header: string
+) {
+  const unchanged = captureReplayGuard(config, header);
+  const serializer = config.paramsSerializer;
+  if (!serializer || !config.params || !unchanged()) return { dispatch: send, unchanged };
+  const serialize = typeof serializer === 'function' ? serializer : serializer.serialize;
+  if (!serialize) return { dispatch: send, unchanged };
+
+  // 适配器可持有实际发送的临时配置，恢复期间也要核对它。
+  let query: string | undefined;
+  const memoized: typeof config.paramsSerializer = {
+    ...(typeof serializer === 'object' ? serializer : {}),
+    serialize: (params, options) => (query ??= serialize(params, options)),
+  };
+  const memoizedUnchanged = captureSerializer(memoized);
+  const dispatch: AxiosAdapter = async (request) => {
+    const original = request.paramsSerializer;
+    request.paramsSerializer = memoized;
+    try {
+      return await send(request);
+    } finally {
+      if (request.paramsSerializer === memoized) request.paramsSerializer = original;
+    }
+  };
+  return { dispatch, unchanged: () => unchanged() && memoizedUnchanged() };
 }
 
 function reusableBody(data: unknown): boolean {

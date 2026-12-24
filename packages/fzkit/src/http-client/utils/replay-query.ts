@@ -1,4 +1,24 @@
-import type { AxiosAdapter, AxiosRequestConfig } from 'axios';
+import type { AxiosRequestConfig } from 'axios';
+import { hasNativeBrand } from './common';
+
+// 用方法名筛掉普通对象，再用原生方法核实内部槽，避免读取自定义 getter。
+export function queryBrand(value: object) {
+  if ('getTime' in value && hasNativeBrand(() => Date.prototype.getTime.call(value))) return 'Date';
+  if (
+    'clear' in value &&
+    'get' in value &&
+    hasNativeBrand(() => Map.prototype.has.call(value, undefined))
+  )
+    return 'Map';
+  if ('add' in value && hasNativeBrand(() => Set.prototype.has.call(value, undefined)))
+    return 'Set';
+  if (
+    typeof URLSearchParams !== 'undefined' &&
+    'append' in value &&
+    hasNativeBrand(() => URLSearchParams.prototype.has.call(value, ''))
+  )
+    return 'URLSearchParams';
+}
 
 export function captureQuery(params: unknown): () => boolean {
   try {
@@ -10,32 +30,32 @@ export function captureQuery(params: unknown): () => boolean {
 
 function captureValue(params: unknown, ancestors: Set<object>): () => boolean {
   if (params === null || typeof params !== 'object') return () => true;
-  if (params instanceof Date) {
+  const brand = queryBrand(params);
+  if (brand === 'Date') {
     const value = Date.prototype.getTime.call(params);
     return () => Object.is(Date.prototype.getTime.call(params), value);
   }
-  if (typeof URLSearchParams !== 'undefined' && params instanceof URLSearchParams) {
+  if (brand === 'URLSearchParams') {
     const value = URLSearchParams.prototype.toString.call(params);
     return () => URLSearchParams.prototype.toString.call(params) === value;
   }
   if (ancestors.has(params)) return () => false;
   ancestors.add(params);
-  if (params instanceof Map || params instanceof Set) {
-    const collection = params as Map<unknown, unknown> | Set<unknown>;
+  if (brand === 'Map' || brand === 'Set') {
+    const mapEntries = brand === 'Map';
     const entries = () => {
       const values: unknown[] = [];
-      if (collection instanceof Map) {
-        Map.prototype.forEach.call(collection, (value: unknown, key: unknown) =>
+      if (mapEntries) {
+        Map.prototype.forEach.call(params, (value: unknown, key: unknown) =>
           values.push([key, value])
         );
       } else {
-        Set.prototype.forEach.call(collection, (value: unknown) => values.push(value));
+        Set.prototype.forEach.call(params, (value: unknown) => values.push(value));
       }
       return values;
     };
     const values = entries();
     const checks = values.map((entry) => captureValue(entry, ancestors));
-    const mapEntries = params instanceof Map;
     ancestors.delete(params);
     return () => {
       const current = entries();
@@ -55,7 +75,15 @@ function captureValue(params: unknown, ancestors: Set<object>): () => boolean {
       );
     };
   }
-  const keys = Object.keys(params);
+  return captureFields(params, ancestors, Object.keys);
+}
+
+function captureFields(
+  params: object,
+  ancestors: Set<object>,
+  keysOf: (value: object) => PropertyKey[]
+) {
+  const keys = keysOf(params);
   const fields = keys.map((key) => {
     const property = Object.getOwnPropertyDescriptor(params, key);
     if (!property || !('value' in property)) return () => false;
@@ -66,6 +94,7 @@ function captureValue(params: unknown, ancestors: Set<object>): () => boolean {
       return (
         current !== undefined &&
         'value' in current &&
+        current.enumerable === property.enumerable &&
         Object.is(current.value, value) &&
         unchanged()
       );
@@ -73,7 +102,7 @@ function captureValue(params: unknown, ancestors: Set<object>): () => boolean {
   });
   ancestors.delete(params);
   return () => {
-    const current = Object.keys(params);
+    const current = keysOf(params);
     return (
       current.length === keys.length &&
       fields.every((check, index) => current[index] === keys[index] && check())
@@ -81,22 +110,24 @@ function captureValue(params: unknown, ancestors: Set<object>): () => boolean {
   };
 }
 
-export function createReplaySender(send: AxiosAdapter, config: AxiosRequestConfig): AxiosAdapter {
-  const serializer = config.paramsSerializer;
-  const serialize = typeof serializer === 'function' ? serializer : serializer?.serialize;
-  if (!serialize || !config.params) return send;
-  let query: string | undefined;
-  return async (request) => {
-    const original = request.paramsSerializer;
-    const memoized: typeof request.paramsSerializer = {
-      ...(typeof serializer === 'object' ? serializer : {}),
-      serialize: (params, options) => (query ??= serialize(params, options)),
-    };
-    request.paramsSerializer = memoized;
-    try {
-      return await send(request);
-    } finally {
-      if (request.paramsSerializer === memoized) request.paramsSerializer = original;
+export function captureSerializer(serializer: AxiosRequestConfig['paramsSerializer']) {
+  if (!serializer || typeof serializer === 'function') return () => true;
+  try {
+    // Axios 读取自身的非枚举选项，也允许类原型提供 encode / serialize。
+    const checks: Array<() => boolean> = [];
+    const seen = new Set<object>();
+    let source: object | null = serializer;
+    while (source && source !== Object.prototype) {
+      if (seen.has(source)) return () => false;
+      seen.add(source);
+      const owner = source;
+      const parent = Object.getPrototypeOf(owner);
+      const fields = captureFields(owner, new Set([owner]), Reflect.ownKeys);
+      checks.push(() => Object.getPrototypeOf(owner) === parent && fields());
+      source = parent;
     }
-  };
+    return () => checks.every((check) => check());
+  } catch {
+    return () => false;
+  }
 }

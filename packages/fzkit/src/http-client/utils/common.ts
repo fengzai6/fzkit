@@ -6,6 +6,16 @@
 import type { CancelToken, InternalAxiosRequestConfig } from 'axios';
 import axios, { AxiosError } from 'axios';
 
+export function hasNativeBrand(probe: (() => unknown) | undefined): boolean {
+  if (!probe) return false;
+  try {
+    probe();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 type CancelTokenLike = CancelToken & {
   subscribe?: (listener: (reason?: unknown) => void) => void;
   unsubscribe?: (listener: (reason?: unknown) => void) => void;

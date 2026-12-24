@@ -238,23 +238,18 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       serverRetryMs = undefined;
 
       try {
-        // 配置级错误（非法 baseURL / resolveUrl 失败）不会因重连自愈：终态关闭
-        let finalUrl: string;
-        try {
+        // 只有鉴权恢复复用被拒的目标，普通重连重新读取动态地址。
+        if (!updated || activeUrl === undefined) {
+          activeUrl = undefined;
           const baseURL =
             typeof dependencies.baseURL === 'function'
               ? dependencies.baseURL()
               : dependencies.baseURL;
-          finalUrl =
-            activeUrl ??
-            (dependencies.resolveUrl
-              ? dependencies.resolveUrl(url, options)
-              : resolveSseUrl(url, baseURL));
-        } catch (urlError) {
-          reportError(urlError);
-          return close('error');
+          activeUrl = dependencies.resolveUrl
+            ? dependencies.resolveUrl(url, options)
+            : resolveSseUrl(url, baseURL);
         }
-        activeUrl = finalUrl;
+        const finalUrl = activeUrl;
 
         const prepared = dependencies.prepareHeaders
           ? await dependencies.prepareHeaders(options, url, lastEventId)

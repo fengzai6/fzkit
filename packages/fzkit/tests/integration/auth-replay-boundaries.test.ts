@@ -278,6 +278,97 @@ describe.each(['factory', 'attached'])('重放完整性: %s', (entry) => {
     expect(resend).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { indexes: true },
+    { dots: true },
+    { encode: () => 'changed' },
+    { serialize: () => 'changed' },
+  ])('实际发送的 paramsSerializer 被原地改写后保留原响应 %o', async (change) => {
+    const { client, refresh } = setup();
+    queueCustomHandler(async (config) => {
+      axios.getUri(config);
+      Object.assign(config.paramsSerializer!, change);
+      return { status: 401 };
+    });
+    queueResponse({ status: 200, data: 'unexpected' });
+    const response = await client.post('/orders', 'body', {
+      params: { ids: [1, 2] },
+      paramsSerializer: 'serialize' in change ? { serialize: () => 'id=1' } : { indexes: false },
+    });
+    expect(response.status).toBe(401);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('续期时校验类实例的序列化选项 changed=%s', async (changed) => {
+    class Serializer {
+      indexes = true;
+    }
+    const paramsSerializer = new Serializer();
+    const { client } = setup(
+      undefined,
+      vi.fn(() => {
+        if (changed) paramsSerializer.indexes = false;
+        return 'new';
+      })
+    );
+    const sent: string[] = [];
+    for (const status of [401, 200]) {
+      queueCustomHandler(async (config) => {
+        sent.push(axios.getUri(config));
+        return { status };
+      });
+    }
+    const result = client.get('/orders', { params: { ids: [1] }, paramsSerializer });
+    if (changed) await expect(result).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    else await expect(result).resolves.toMatchObject({ status: 200 });
+    const target = '/orders?ids%5B0%5D=1';
+    expect(sent).toEqual(changed ? [target] : [target, target]);
+  });
+
+  it('等待续期时实际传给适配器的 serialize 被改写，取消重放', async () => {
+    let sentSerializer: AxiosRequestConfig['paramsSerializer'];
+    const { client } = setup(
+      undefined,
+      vi.fn(() => {
+        Object.assign(sentSerializer!, { serialize: () => 'id=2' });
+        return 'new';
+      })
+    );
+    queueCustomHandler(async (config) => {
+      sentSerializer = config.paramsSerializer;
+      return { status: 401 };
+    });
+    queueResponse({ status: 200, data: 'unexpected' });
+    await expect(
+      client.get('/orders', {
+        params: { id: 1 },
+        paramsSerializer: { serialize: () => 'id=1' },
+      })
+    ).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+  });
+
+  it.each(['serialize', Symbol('option')])(
+    '校验和查询串复用不额外读取序列化器 getter %s',
+    async (key) => {
+      const { client, refresh } = setup();
+      const get = vi.fn(() => () => 'id=1');
+      queueResponse({ status: 401, data: 'original' });
+      queueResponse({ status: 200, data: 'unexpected' });
+      const result = await client.get('/orders', {
+        params: { id: 1 },
+        transformRequest() {
+          this.paramsSerializer = Object.defineProperty({ serialize: () => 'id=1' }, key, {
+            get,
+            enumerable: true,
+          });
+        },
+      });
+      expect(get).not.toHaveBeenCalled();
+      expect(result.status).toBe(401);
+      expect(refresh).not.toHaveBeenCalled();
+    }
+  );
+
   it('重放复用第一次发送的自定义查询串', async () => {
     const { client } = setup();
     let sequence = 0;

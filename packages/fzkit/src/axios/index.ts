@@ -2,9 +2,8 @@ import axios, { AxiosHeaders, type AxiosInstance, type InternalAxiosRequestConfi
 import type { Credential } from '../session';
 import { assertCredentialActive } from '../session/credential-read';
 import type { AuthReplayPolicy } from '../http-client/types/http-client-options';
-import { allowsAuthReplay, canReplay, captureReplayGuard } from '../http-client/utils/can-replay';
+import { allowsAuthReplay, canReplay, createReplaySender } from '../http-client/utils/can-replay';
 import { resolveAdapter } from '../http-client/utils/resolve-adapter';
-import { createReplaySender } from '../http-client/utils/replay-query';
 
 export type { AuthReplayPolicy };
 
@@ -62,8 +61,7 @@ export function attachAxiosSession(
       checkCanceled(request);
       if (snapshot.token) request.headers.set('Authorization', `Bearer ${snapshot.token}`);
       if (!canReplay(request, authReplayPolicy)) return send(request);
-      const unchanged = captureReplayGuard(request, 'Authorization');
-      const dispatch = createReplaySender(send, request);
+      const { dispatch, unchanged } = createReplaySender(send, request, 'Authorization');
       let response;
       let failure;
       try {

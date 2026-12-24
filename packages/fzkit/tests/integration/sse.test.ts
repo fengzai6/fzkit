@@ -60,6 +60,31 @@ describe('SSE subscription', () => {
     expect(headers.get('accept')).toBe('text/event-stream');
   });
 
+  it('过滤 Axios 方法组，按优先级覆盖默认头并清除被禁用的头', async () => {
+    const fetch = createFetchSequence([createSseResponse([])]);
+    const http = createHttpClient({
+      axiosConfig: {
+        headers: { 'X-Root': 'root', 'x-remove': false, 'X-Header': null, Authorization: false },
+      },
+      credential: createCredential({ store: { read: () => 'token' }, refresh: () => null }),
+    });
+    Object.assign(http.defaults.headers.common, {
+      'X-Remove': 'old',
+      'X-Method': 'old',
+      'x-header': 'common',
+    });
+    Object.assign(http.defaults.headers.get, { 'X-Root': 'get', 'X-Method': 'get' });
+
+    await new Promise((resolve) =>
+      http.sse('/events', { fetch, reconnect: false, onClose: resolve })
+    );
+    expect(Object.fromEntries(new Headers(fetch.mock.calls[0][1]?.headers))).toEqual({
+      accept: 'text/event-stream',
+      'x-root': 'root',
+      'x-method': 'get',
+    });
+  });
+
   it('主会话 401 经 refresh 后使用新 token 立即重连', async () => {
     let token = 'old-token';
     const refreshAccessToken = vi.fn(async () => {
@@ -108,6 +133,7 @@ describe('SSE subscription', () => {
     const fetch = vi.fn(async () => createSseResponse([]));
     const sse = createSseClient({
       fetch,
+      baseURL: 'https://api.test/v1',
       prepareHeaders: async () => {
         throw new Error('store unavailable');
       },
@@ -117,7 +143,9 @@ describe('SSE subscription', () => {
 
     sse('/events', { onClose, onError, reconnect: true });
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledWith('error'));
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url: 'https://api.test/v1/events' })
+    );
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -297,6 +325,35 @@ describe('SSE subscription', () => {
     subscription.close();
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
+
+  it.each(['baseURL', 'resolveUrl'])(
+    '%s 在 EOF 和网络错误后重算，鉴权恢复复用被拒地址',
+    async (source) => {
+      const fetch = createFetchSequence([
+        createSseResponse([]),
+        new Error('offline'),
+        new Response(null, { status: 401 }),
+        createSseResponse([]),
+      ]);
+      let version = 0;
+      const baseURL = () => 'https://api.test/v' + ++version;
+      const sse = createSseClient({
+        fetch,
+        credential: createCredential({ store: { read: () => 'old' }, refresh: () => 'new' }),
+        ...(source === 'baseURL' ? { baseURL } : { resolveUrl: (url: string) => baseURL() + url }),
+      });
+      await new Promise((resolve) =>
+        sse('/events', { retryDelay: () => 0, maxRetries: 2, onClose: resolve })
+      );
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        'https://api.test/v1/events',
+        'https://api.test/v2/events',
+        'https://api.test/v3/events',
+        'https://api.test/v3/events',
+      ]);
+      expect(version).toBe(3);
+    }
+  );
 
   it('EOF 会按受控调度器重连并携带 Last-Event-ID', async () => {
     const fetch = createFetchSequence([

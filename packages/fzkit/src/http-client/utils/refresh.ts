@@ -79,16 +79,31 @@ export const resolveRetryPolicy = (retryPolicy?: RetryPolicy): Required<RetryPol
  * - 仅 exact / prefix 路径匹配
  * - 不是任意子串 includes，也不做中间段滑动匹配
  * - 例如 `/auth` 匹配 `/auth`、`/auth/login`
- * - 不匹配 `/user/auth-history`、`/authorization`、`/api/auth/login`
+ * - 只在同源且命中完整基础路径段时，再匹配去掉 baseURL 前缀的路径
  */
-export const shouldSkipRefreshUrl = (skipRefreshUrls: string[], requestUrl?: string): boolean => {
-  if (!requestUrl) {
-    return false;
+export const shouldSkipRefreshUrl = (
+  skipRefreshUrls: string[],
+  requestUrl?: string,
+  baseURL?: string
+): boolean => {
+  if (!requestUrl || skipRefreshUrls.length === 0) return false;
+  const matches = (path: string) => skipRefreshUrls.some((skip) => matchesSkipPath(path, skip));
+  const page = globalThis.document?.baseURI ?? globalThis.location?.href ?? 'http://localhost';
+  try {
+    const target = new URL(requestUrl, page);
+    if (matches(target.pathname)) return true;
+    if (!baseURL) return false;
+
+    const base = new URL(baseURL, page);
+    const prefix = base.pathname.replace(/\/+$/, '');
+    if (!prefix || target.origin !== base.origin || !matchesSkipPath(target.pathname, prefix)) {
+      return false;
+    }
+    return matches(target.pathname.slice(prefix.length) || '/');
+  } catch {
+    const path = requestUrl.split(/[?#]/, 1)[0];
+    return matches(path.startsWith('/') ? path : '/' + path);
   }
-
-  const normalizedRequestPath = normalizeRequestPath(requestUrl);
-
-  return skipRefreshUrls.some((skipUrl) => matchesSkipPath(normalizedRequestPath, skipUrl));
 };
 
 export const shouldSkipRefresh = (
@@ -96,28 +111,13 @@ export const shouldSkipRefresh = (
   config?: InternalAxiosRequestConfig & InternalAxiosRequestState
 ): boolean => {
   if (!config || skipRefreshUrls.length === 0) return false;
-  if (shouldSkipRefreshUrl(skipRefreshUrls, config.url)) return true;
+  const { url, baseURL, allowAbsoluteUrls } = config;
+  if (!baseURL) return shouldSkipRefreshUrl(skipRefreshUrls, url);
   try {
-    const address = axios.getUri({
-      url: config.url,
-      baseURL: config.baseURL ?? '',
-      allowAbsoluteUrls: config.allowAbsoluteUrls,
-      params: null,
-    });
-    return shouldSkipRefreshUrl(skipRefreshUrls, address);
+    const address = axios.getUri({ url, baseURL, allowAbsoluteUrls, params: null });
+    return shouldSkipRefreshUrl(skipRefreshUrls, address, baseURL);
   } catch {
     return false;
-  }
-};
-
-const normalizeRequestPath = (requestUrl: string): string => {
-  // 兼容相对路径、绝对 URL、带 query/hash 的地址
-  try {
-    const parsed = new URL(requestUrl, 'http://localhost');
-    return parsed.pathname || '/';
-  } catch {
-    const withoutQuery = requestUrl.split('?')[0]?.split('#')[0] ?? requestUrl;
-    return withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`;
   }
 };
 
