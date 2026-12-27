@@ -231,31 +231,44 @@ export async function executeWithTransportCoordinator(
     }
 
     if (unauthorizedResponse) {
+      let allowedForReplay = false;
       if (
         credential &&
         usedSnapshot &&
         replayableForAuth &&
         attemptUnchanged() &&
-        (!hasFailure || matchesFailureConfig(request, failure)) &&
-        allowsAuthReplay(request, unauthorizedResponse, authReplayPolicy)
+        (!hasFailure || matchesFailureConfig(request, failure))
       ) {
-        if (isCanceled(request)) {
-          throw createCanceledError(request);
-        }
         try {
-          preloadedSnapshot = await credential.recover(usedSnapshot);
+          allowedForReplay = allowsAuthReplay(request, unauthorizedResponse, authReplayPolicy);
         } catch (error) {
-          if (!isCredentialError(error, NON_REFRESH_CREDENTIAL_CODES)) {
-            onRefreshError?.(error);
-          }
+          if (transformed) clearTransforms(request, savedTransforms);
           throw error;
         }
-        if (isCanceled(request)) {
-          throw createCanceledError(request);
-        }
-        credential.assertActive();
-        if (!attemptUnchanged()) {
-          throw createCanceledError(request);
+      }
+      if (allowedForReplay && credential && usedSnapshot) {
+        try {
+          if (isCanceled(request)) {
+            throw createCanceledError(request);
+          }
+          try {
+            preloadedSnapshot = await credential.recover(usedSnapshot);
+          } catch (error) {
+            if (!isCredentialError(error, NON_REFRESH_CREDENTIAL_CODES)) {
+              onRefreshError?.(error);
+            }
+            throw error;
+          }
+          if (isCanceled(request)) {
+            throw createCanceledError(request);
+          }
+          credential.assertActive();
+          if (!attemptUnchanged()) {
+            throw createCanceledError(request);
+          }
+        } catch (error) {
+          if (transformed) clearTransforms(request, savedTransforms);
+          throw error;
         }
         authRetried = true;
         continue;

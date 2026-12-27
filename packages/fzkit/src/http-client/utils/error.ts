@@ -50,7 +50,6 @@ const cloneErrorInternal = (error: unknown, seen: WeakMap<object, unknown>): unk
 
   seen.set(error, forked);
 
-  if (error instanceof Error) Object.setPrototypeOf(forked, Object.getPrototypeOf(error));
   const properties: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(error);
   for (const key of ['name', 'message', 'cause', 'stack'] as const) {
     const descriptor = properties[key];
@@ -82,7 +81,11 @@ const cloneErrorInternal = (error: unknown, seen: WeakMap<object, unknown>): unk
     };
   }
 
-  return Object.defineProperties(forked, properties);
+  Object.defineProperties(forked, properties);
+  // 须在自有属性（含 name/stack）定义完成后再挂载子类原型，
+  // 避免 Node 20 V8 重定义 stack 时触发原型 getter 读取未复制的 #private 字段。
+  if (error instanceof Error) Object.setPrototypeOf(forked, Object.getPrototypeOf(error));
+  return forked;
 };
 
 /**

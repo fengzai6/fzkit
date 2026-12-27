@@ -33,19 +33,7 @@ export function attachAxiosSession(
   credential: Credential,
   options: AttachAxiosSessionOptions = {}
 ): () => void {
-  const baseURL = instance.defaults.baseURL;
   const wrappedAdapters = new WeakSet<AxiosAdapter>();
-
-  const coordinatorOptions = {
-    baseURL,
-    credential,
-    authReplayPolicy: options.authReplayPolicy,
-    accessTokenHeaderName: options.accessTokenHeaderName ?? DEFAULT_AUTH_HEADER.name,
-    accessTokenPrefix: options.accessTokenPrefix ?? DEFAULT_AUTH_HEADER.prefix,
-    unauthorizedStatusCode: options.unauthorizedStatusCode ?? DEFAULT_UNAUTHORIZED_STATUS_CODE,
-    skipRefreshUrls: options.skipRefreshUrls ?? [],
-    shouldRefreshByResponse: options.shouldRefreshByResponse,
-  };
 
   const id = instance.interceptors.request.use((config: InternalAxiosRequestConfig) => {
     const original = config.adapter ?? axios.defaults.adapter;
@@ -56,8 +44,20 @@ export function attachAxiosSession(
     const coordinated: AxiosAdapter = (request) => {
       request.adapter = original;
       const send = resolveAdapter(original, request);
-      return executeWithTransportCoordinator(request, coordinatorOptions, (nextRequest) =>
-        send(nextRequest)
+      return executeWithTransportCoordinator(
+        request,
+        {
+          baseURL: instance.defaults.baseURL,
+          credential,
+          authReplayPolicy: options.authReplayPolicy,
+          accessTokenHeaderName: options.accessTokenHeaderName ?? DEFAULT_AUTH_HEADER.name,
+          accessTokenPrefix: options.accessTokenPrefix ?? DEFAULT_AUTH_HEADER.prefix,
+          unauthorizedStatusCode:
+            options.unauthorizedStatusCode ?? DEFAULT_UNAUTHORIZED_STATUS_CODE,
+          skipRefreshUrls: options.skipRefreshUrls ?? [],
+          shouldRefreshByResponse: options.shouldRefreshByResponse,
+        },
+        (nextRequest) => send(nextRequest)
       );
     };
     wrappedAdapters.add(coordinated);

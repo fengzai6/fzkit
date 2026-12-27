@@ -108,6 +108,18 @@ async function onAuthRequired() {
 
 仅握手鉴权的连接保持原状，下次握手取新快照。服务端仅提示过期时不必重连。保留原始快照，不要复制、序列化或打印；忽略已被替换的连接事件。退出时停止重连、关闭连接并 `await session.logout()`，切换用户后创建新实例。
 
+## 从 0.4.x 迁移到 0.5.0
+
+以下为本次架构重构的破坏性变更：
+
+| 原接口或行为                                 | 迁移方式                                                                                                                                                                                               |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `import { createHttpClient } from 'fzkit'`   | 根入口现为零 Axios 依赖（导出 `session` + `sse`），请改从 `fzkit/http-client` 导入 `createHttpClient`                                                                                                  |
+| `Credential` 仅含 4 个方法，刷新异常原样抛出 | 新增必选 `readonly active: boolean` 与 `assertActive(): void`（自定义实现/包装器需同步补齐）；刷新、映射与写入失败统一包装为 `CredentialError`（原始异常位于 `.cause`，可用 `isCredentialError` 判定） |
+| 默认安全读请求 401 重放会重入用户拦截器      | 所有鉴权重放与通用重试均在单一传输协调层内完成，用户 request/response 拦截器与 `transformRequest` 严格只执行一次                                                                                       |
+| `createHttpClient` 不限制跨域绝对 URL 注入   | 默认启用与 `attachAxiosSession` 一致的同源保护；跨域后端请在 `axiosConfig.baseURL` 显式配置服务源                                                                                                      |
+| 0.3.x 运行时 legacy 守卫与 Node 18 支持      | 移除已废弃的 legacy 选项报错守卫与 `SsePreparedRequest.terminalError`；运行环境要求 Node.js `>=20`                                                                                                     |
+
 ## 从 0.2.x / 0.3.x 迁移
 
 这是一次破坏性变更。按凭据来源创建实例，把需要共享刷新结果的 HTTP、SSE 和 Socket.IO 客户端接入同一个实例。不要同时保留旧刷新拦截器。

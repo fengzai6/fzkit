@@ -306,4 +306,53 @@ describe('unified HTTP transport pipeline & session contract', () => {
 
     detach();
   });
+
+  it('does not rerun transformResponse when shouldReplay throws an AxiosError with response', async () => {
+    const credential = createCredential({ store: { read: () => 'old' }, refresh: () => 'new' });
+    const transformCount = vi.fn();
+    const http = createHttpClient({
+      credential,
+      shouldRefreshByResponse: (res) => (res.data as { code?: number })?.code === 40101,
+      authReplayPolicy: {
+        methods: ['get'],
+        shouldReplay: () => {
+          throw new AxiosError('vetoed', 'ERR_BAD_RESPONSE', undefined, null, {
+            status: 403,
+            statusText: 'Forbidden',
+            headers: {},
+            data: '{"blocked":true}',
+            config: {} as AxiosResponse['config'],
+          });
+        },
+      },
+      axiosConfig: {
+        transformResponse: [
+          (raw: unknown) => {
+            transformCount();
+            return typeof raw === 'string' ? JSON.parse(raw) : raw;
+          },
+        ],
+      },
+    });
+    queueResponse({ status: 200, data: JSON.stringify({ code: 40101 }) });
+    await expect(http.get('/orders')).rejects.toThrow('vetoed');
+    expect(transformCount).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads instance.defaults.baseURL dynamically in attachAxiosSession', async () => {
+    const credential = createCredential({ store: { read: () => 'token' }, refresh: () => 'new' });
+    const readSpy = vi.spyOn(credential, 'getCredential');
+    const client = axios.create({ baseURL: 'https://api-a.example' });
+    attachAxiosSession(client, credential);
+
+    client.defaults.baseURL = 'https://api-b.example';
+    queueCustomHandler(async (config) => ({ data: config.headers.get('Authorization') }));
+    queueCustomHandler(async (config) => ({ data: config.headers.get('Authorization') }));
+
+    const oldOrigin = await client.get('https://api-a.example/orders');
+    const newOrigin = await client.get('https://api-b.example/orders');
+    expect(oldOrigin.data).toBeNull();
+    expect(newOrigin.data).toBe('Bearer token');
+    expect(readSpy).toHaveBeenCalledOnce();
+  });
 });
