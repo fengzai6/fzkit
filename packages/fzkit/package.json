@@ -91,8 +91,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsdown",
-    "dev": "tsdown --watch",
+    "build": "tsdown --config-loader native",
+    "dev": "tsdown --config-loader native --watch",
     "test": "vitest run",
     "test:watch": "vitest",
     "type-check": "tsc -p tsconfig.json --noEmit",

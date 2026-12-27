@@ -54,7 +54,8 @@ const clearTransforms = (
 const matchesFailureConfig = (
   request: InternalAxiosRequestConfig,
   failure: unknown,
-  headerName: string
+  headerName: string,
+  expectedSerializer: InternalAxiosRequestConfig['paramsSerializer']
 ): boolean => {
   if (!axios.isAxiosError(failure) || !failure.config || failure.config === request) return true;
   try {
@@ -66,7 +67,7 @@ const matchesFailureConfig = (
       failed.baseURL === request.baseURL &&
       failed.allowAbsoluteUrls === request.allowAbsoluteUrls &&
       failed.params === request.params &&
-      failed.paramsSerializer === request.paramsSerializer &&
+      failed.paramsSerializer === expectedSerializer &&
       failed.data === request.data &&
       AxiosHeaders.from(failed.headers).get(headerName) ===
         AxiosHeaders.from(request.headers).get(headerName)
@@ -165,6 +166,7 @@ export async function executeWithTransportCoordinator(
       providerHeaders: providerHeadersSnapshot,
     };
 
+    const expectedSerializer = memoizer ? memoizer.memoized : request.paramsSerializer;
     const guard = captureReplayGuard(request, headerName);
     const replayableForAuth = Boolean(
       credentialEligible &&
@@ -261,7 +263,7 @@ export async function executeWithTransportCoordinator(
           usedSnapshot &&
           replayableForAuth &&
           attemptUnchanged() &&
-          (!hasFailure || matchesFailureConfig(request, failure, headerName)) &&
+          (!hasFailure || matchesFailureConfig(request, failure, headerName, expectedSerializer)) &&
           allowsAuthReplay(request, unauthorizedResponse, authReplayPolicy)
         ) {
           if (isCanceled(request)) {
@@ -299,7 +301,7 @@ export async function executeWithTransportCoordinator(
         !isCanceled(request) &&
         reusableBody(request.data) &&
         attemptUnchanged() &&
-        matchesFailureConfig(request, failure, headerName)
+        matchesFailureConfig(request, failure, headerName, expectedSerializer)
       ) {
         if (retryPolicy.shouldRetry(failure, retryCount) && retryCount < retryPolicy.maxRetries) {
           const delay = retryPolicy.retryDelay(retryCount);

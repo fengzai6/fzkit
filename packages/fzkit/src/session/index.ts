@@ -142,10 +142,15 @@ export const createCredential = <T = CredentialToken>(
   let writing: Promise<void> | undefined;
   let clearing: Promise<void> | undefined;
   let invokingRefresh = false;
+  const ownRecursiveErrors = new WeakSet<object>();
 
   const assertActive = () => {
     if (clearing) throw new CredentialError('cleared', 'Credential cleared');
-    if (invokingRefresh) throw new CredentialError('recursive', 'Recursive credential refresh');
+    if (invokingRefresh) {
+      const error = new CredentialError('recursive', 'Recursive credential refresh');
+      ownRecursiveErrors.add(error);
+      throw error;
+    }
   };
 
   const publish = ({ token, expiresAt }: ReturnType<typeof project>, version: number) => {
@@ -201,11 +206,11 @@ export const createCredential = <T = CredentialToken>(
     try {
       value = await invokeRefresh();
     } catch (error) {
+      if (error !== null && typeof error === 'object' && ownRecursiveErrors.has(error)) {
+        throw error;
+      }
       if (options.isExpired?.(error)) return expire(error);
-      if (
-        (clearing && isCredentialError(error, 'cleared')) ||
-        (invokingRefresh && isCredentialError(error, 'recursive'))
-      ) {
+      if (clearing && isCredentialError(error, 'cleared')) {
         throw error;
       }
       throw toCredentialError('refresh-failed', 'Credential refresh failed', error);

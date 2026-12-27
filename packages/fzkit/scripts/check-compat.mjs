@@ -98,12 +98,35 @@ try {
         const credential = root.createCredential({ store: { read: () => 'old' }, refresh: () => 'new' });
         if (!credential.active) throw Error('Expected active credential');
         credential.assertActive();
-        const detach = axiosAdapter.attachAxiosSession(axios.create({ baseURL: 'https://api.example' }), credential, {
-          accessTokenHeaderName: 'X-Token',
-          accessTokenPrefix: '',
+        let attachAttempts = 0;
+        const attachedClient = axios.create({
+          baseURL: 'https://api.example',
+          adapter: async (config) => {
+            attachAttempts += 1;
+            const token = config.headers?.get?.('Authorization') ?? config.headers?.Authorization;
+            if (attachAttempts === 1) {
+              return Promise.reject(
+                new axios.AxiosError('unauthorized', 'ERR_BAD_REQUEST', config, null, {
+                  status: 401,
+                  statusText: 'Unauthorized',
+                  headers: {},
+                  data: null,
+                  config,
+                })
+              );
+            }
+            if (token !== 'Bearer new') throw Error('Expected refreshed token in attachAxiosSession, got ' + token);
+            return { status: 200, statusText: 'OK', headers: {}, data: { attached: true }, config };
+          },
         });
+        const detach = axiosAdapter.attachAxiosSession(attachedClient, credential);
+        const attachRes = await attachedClient.get('/orders');
+        if (attachAttempts !== 2 || !attachRes.data || attachRes.data.attached !== true) {
+          throw Error('Compat attachAxiosSession flow failed');
+        }
         detach();
         let attempts = 0;
+        const factoryCredential = root.createCredential({ store: { read: () => 'old' }, refresh: () => 'new' });
         const client = httpClient.createHttpClient({
           axiosConfig: {
             baseURL: 'https://api.example',
@@ -118,7 +141,7 @@ try {
               return { status: 200, statusText: 'OK', headers: {}, data: JSON.stringify({ code: 0, ok: true }), config };
             },
           },
-          credential,
+          credential: factoryCredential,
           shouldRefreshByResponse: (res) => res.data && res.data.code === 40101,
         });
         const res = await client.get('/profile');

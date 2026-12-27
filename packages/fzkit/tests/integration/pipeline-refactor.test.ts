@@ -388,4 +388,77 @@ describe('unified HTTP transport pipeline & session contract', () => {
       expect(transformCount).toHaveBeenCalledTimes(1);
     }
   });
+
+  it('classifies recursive credential refresh as request error without calling isExpired', async () => {
+    const onError = vi.fn();
+    const isExpired = vi.fn(() => true);
+    const credential = createCredential({
+      store: { read: () => 'old' },
+      isExpired,
+      refresh: async () => {
+        await credential.getCredential();
+        return 'new';
+      },
+    });
+    const http = createHttpClient({ credential, onError });
+    queueAxiosError({ status: 401 });
+    await expect(http.get('/orders')).rejects.toSatisfy((err) =>
+      isCredentialError(err, 'recursive')
+    );
+    expect(isExpired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: 'recursive' }),
+      {
+        type: 'request',
+      }
+    );
+  });
+
+  it('replays 401 and retries 503 for shallow-copying adapters with paramsSerializer', async () => {
+    const credential = createCredential({ store: { read: () => 'old' }, refresh: () => 'new' });
+    const serialize = vi.fn((params: Record<string, string>) => `k=${params.k}`);
+    let hits = 0;
+    const http = createHttpClient({
+      credential,
+      retryPolicy: { maxRetries: 1, retryDelay: () => 0 },
+      axiosConfig: {
+        adapter: async (config) => {
+          hits += 1;
+          const copied = { ...config };
+          if (hits === 1) {
+            throw new AxiosError('unavailable', 'ERR_BAD_RESPONSE', copied, null, {
+              status: 503,
+              statusText: 'Unavailable',
+              headers: {},
+              data: null,
+              config: copied,
+            });
+          }
+          if (hits === 2) {
+            throw new AxiosError('denied', 'ERR_BAD_REQUEST', copied, null, {
+              status: 401,
+              statusText: 'Unauthorized',
+              headers: {},
+              data: null,
+              config: copied,
+            });
+          }
+          return {
+            status: 200,
+            statusText: 'OK',
+            headers: {},
+            data: copied.headers.get('Authorization'),
+            config: copied,
+          };
+        },
+      },
+    });
+
+    const response = await http.get('/search', {
+      params: { k: 'v' },
+      paramsSerializer: { serialize },
+    });
+    expect(response.data).toBe('Bearer new');
+    expect(hits).toBe(3);
+  });
 });

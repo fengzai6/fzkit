@@ -112,13 +112,20 @@ it('allows detached handlers and rejects direct recursion instead of waiting on 
   const first = await getCredential();
   const second = await refresh();
   expect(await recover(first)).toBe(second);
+  const onExpired = vi.fn();
   const recursive = createCredential({
     cookie: true,
+    isExpired: () => true,
+    onExpired,
     refresh: async () => {
       await recursive.getCredential();
     },
   });
-  await expect(recursive.refresh()).rejects.toThrow(/recursive/i);
+  await expect(recursive.refresh()).rejects.toMatchObject({
+    name: 'CredentialError',
+    code: 'recursive',
+  });
+  expect(onExpired).not.toHaveBeenCalled();
 });
 
 it.each(['', { token: '', expiresAt: 0 }])(

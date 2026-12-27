@@ -179,7 +179,7 @@ export interface HttpClientOptions {
    *
    * error 类型为 AxiosError | Error：
    * - 请求失败时为 AxiosError，可通过 axios.isAxiosError(error) 收敛访问 response/config
-   * - 内置 `createCredential` 刷新失败时为 `CredentialError`（`code: 'refresh-failed' | 'expired'`，原始异常位于 `.cause`）；自定义 `Credential` 若抛出其他错误也会按 `'refresh'` 归类
+   * - 内置 `createCredential` 刷新失败时为 `CredentialError`（`code: 'refresh-failed' | 'expired'`，原始异常位于 `.cause`）；自定义 `Credential` 在 `recover()` 中抛出的非状态类错误也会按 `'refresh'` 归类，发送前 `getCredential()` 阶段如需归类为 `'refresh'` 须抛出 `CredentialError('refresh-failed' | 'expired')`
    * - 已清理、递归刷新等非刷新状态错误归类为 `'request'`
    */
   onError?: (

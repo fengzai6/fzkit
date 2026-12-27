@@ -256,7 +256,7 @@ const http = createHttpClient({
 补充：
 
 - 鉴权失败（`unauthorizedStatusCode`）优先于通用 `retryPolicy`。通用重试独立生效，开启前需确认网络失败或 5xx 后重复发送的业务风险。
-- dedupe 仅对 GET 生效。绑定凭据且显式配置 `authReplayPolicy` 时，带请求体或使用 `responseType: 'stream'` 的 GET 独立发送，避免混用请求体或共享只能消费一次的响应流。
+- dedupe 仅对 GET 生效。带请求体或使用 `responseType: 'stream'` 的 GET 独立发送，避免混用请求体或共享只能消费一次的响应流。
 - 请求级可用 `{ dedupePolicy: { enabled: false } }` 覆盖客户端级开关
 - 带请求体的 GET、流式响应及带自定义参数序列化器的查询不参与合并；不同响应类型或 URL 解析选项不会共用同一个默认合并键。
 - 鉴权重放要求查询能可靠核对；带 getter 等无法安全快照的参数不阻止首次请求，但不会透明重放。

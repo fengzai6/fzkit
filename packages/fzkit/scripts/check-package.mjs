@@ -65,7 +65,9 @@ function assertNoAxiosImport(packageDir) {
   ]) {
     const content = readFileSync(join(packageDir, rel), 'utf8');
     assert.equal(
-      /(?:from\s+['"]axios['"]|require\(['"]axios['"]\))/.test(content),
+      /(?:from\s+['"]axios(?:\/|['"])|import\s*\(?\s*['"]axios(?:\/|['"])|require\s*\(\s*['"]axios(?:\/|['"]))/.test(
+        content
+      ),
       false,
       `${rel} 不应依赖 axios`
     );
