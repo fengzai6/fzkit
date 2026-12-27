@@ -116,17 +116,19 @@ export const waitWithCancel = (
   }
   return new Promise((resolve, reject) => {
     let settled = false;
-    const cleanup = subscribeCancel(config, () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(createCanceledError(config));
-    });
+    let cleanup = () => {};
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       cleanup();
       resolve();
     }, normalized);
+    cleanup = subscribeCancel(config, () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      reject(createCanceledError(config));
+    });
   });
 };

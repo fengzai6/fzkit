@@ -340,7 +340,9 @@ describe('SSE subscription', () => {
       const sse = createSseClient({
         fetch,
         credential: createCredential({ store: { read: () => 'old' }, refresh: () => 'new' }),
-        ...(source === 'baseURL' ? { baseURL } : { resolveUrl: (url: string) => baseURL() + url }),
+        ...(source === 'baseURL'
+          ? { baseURL }
+          : { baseURL: 'https://api.test', resolveUrl: (url: string) => baseURL() + url }),
       });
       await new Promise((resolve) =>
         sse('/events', { retryDelay: () => 0, maxRetries: 2, onClose: resolve })

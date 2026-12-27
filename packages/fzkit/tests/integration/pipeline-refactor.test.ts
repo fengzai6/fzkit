@@ -245,7 +245,7 @@ describe('unified HTTP transport pipeline & session contract', () => {
     const replayHttp = createHttpClient({ credential: activeDecorated });
     const attached = axios.create({ baseURL: 'https://api.example' });
     attachAxiosSession(attached, activeDecorated);
-    const sse = createSseClient({ credential: activeDecorated });
+    const sse = createSseClient({ baseURL: 'https://api.example', credential: activeDecorated });
 
     queueAxiosError({ status: 401 });
     queueAxiosError({ status: 401 });
@@ -492,5 +492,92 @@ describe('unified HTTP transport pipeline & session contract', () => {
       code: 'ERR_CANCELED',
     });
     expect(shouldRefreshByResponse).not.toHaveBeenCalled();
+  });
+
+  it('enforces same-origin credential boundaries on http.sse and standalone createSseClient', async () => {
+    const refresh = vi.fn(() => 'fresh');
+    const credential = createCredential({ store: { read: () => 'secret' }, refresh });
+    const http = createHttpClient({ axiosConfig: { baseURL: 'https://api.example' }, credential });
+
+    const crossOriginFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 401 }));
+    await new Promise((resolve) =>
+      http.sse('https://other.example/events', {
+        fetch: crossOriginFetch,
+        reconnect: false,
+        onClose: resolve,
+      })
+    );
+    expect(crossOriginFetch).toHaveBeenCalledOnce();
+    expect(new Headers(crossOriginFetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
+      null
+    );
+    expect(refresh).not.toHaveBeenCalled();
+
+    const standalone = createSseClient({ baseURL: 'https://api.example', credential });
+    const sameOriginFetch = vi.fn<typeof fetch>(
+      async () => new Response('data: ok\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    );
+    await new Promise((resolve) =>
+      standalone('https://api.example/events', {
+        fetch: sameOriginFetch,
+        reconnect: false,
+        onClose: resolve,
+      })
+    );
+    expect(new Headers(sameOriginFetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
+      'Bearer secret'
+    );
+
+    const standaloneCrossOriginFetch = vi.fn<typeof fetch>(
+      async () => new Response(null, { status: 401 })
+    );
+    await new Promise((resolve) =>
+      standalone('https://other.example/events', {
+        fetch: standaloneCrossOriginFetch,
+        reconnect: false,
+        onClose: resolve,
+      })
+    );
+    expect(
+      new Headers(standaloneCrossOriginFetch.mock.calls[0]?.[1]?.headers).get('authorization')
+    ).toBe(null);
+
+    const noBaseStandalone = createSseClient({ credential });
+    const absFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 401 }));
+    await new Promise((resolve) =>
+      noBaseStandalone('https://api.example/events', {
+        fetch: absFetch,
+        reconnect: false,
+        onClose: resolve,
+      })
+    );
+    expect(new Headers(absFetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(null);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('removes abort listeners when retryDelay wait is aborted on a shared AbortSignal', async () => {
+    const controller = new AbortController();
+    const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+    let enteredWait!: () => void;
+    const waitStarted = new Promise<void>((resolve) => {
+      enteredWait = resolve;
+    });
+    const http = createHttpClient({
+      retryPolicy: {
+        maxRetries: 1,
+        retryDelay: () => {
+          enteredWait();
+          return 60_000;
+        },
+      },
+    });
+    queueAxiosError({ status: 503 });
+
+    const pending = http.get('/slow-retry', { signal: controller.signal });
+    await waitStarted;
+    await Promise.resolve();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
   });
 });

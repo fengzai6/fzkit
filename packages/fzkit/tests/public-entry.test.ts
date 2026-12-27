@@ -15,7 +15,17 @@ import type {
   CredentialSnapshot,
   CredentialStore,
   CredentialToken,
+  Session,
+  SseBodyInit as RootSseBodyInit,
+  SseCredentials as RootSseCredentials,
+  SseFetch as RootSseFetch,
+  SseHeadersInit as RootSseHeadersInit,
+  SseReferrerPolicy as RootSseReferrerPolicy,
+  SseRequestCache as RootSseRequestCache,
+  SseRequestMode as RootSseRequestMode,
+  SseRequestRedirect as RootSseRequestRedirect,
 } from '../src';
+import type { Session as SessionEntryType } from '../src/session';
 import type {
   AuthReplayPolicy,
   BusinessResponseResult,
@@ -34,7 +44,18 @@ import type {
   SseState,
   SseSubscription,
 } from '../src/http-client';
-import type { CreateSseClientDependencies, SsePreparedRequest } from '../src/sse';
+import type {
+  CreateSseClientDependencies,
+  SseBodyInit,
+  SseCredentials,
+  SseFetch,
+  SseHeadersInit,
+  SsePreparedRequest,
+  SseReferrerPolicy,
+  SseRequestCache,
+  SseRequestMode,
+  SseRequestRedirect,
+} from '../src/sse';
 
 type PublicRootTypes = [
   Credential,
@@ -43,10 +64,20 @@ type PublicRootTypes = [
   CredentialSnapshot,
   CredentialStore<string>,
   CredentialToken,
+  Session,
+  SessionEntryType,
+  RootSseBodyInit,
   SseCloseReason,
+  RootSseCredentials,
   SseError,
   SseEvent,
+  RootSseFetch,
+  RootSseHeadersInit,
   SseOptions,
+  RootSseReferrerPolicy,
+  RootSseRequestCache,
+  RootSseRequestMode,
+  RootSseRequestRedirect,
   SseRetryInfo,
   SseRetryReason,
   SseState,
@@ -89,7 +120,18 @@ const SESSION_RUNTIME_EXPORTS = [
 const HTTP_CLIENT_RUNTIME_EXPORTS = ['SseError', 'createHttpClient'];
 const SSE_RUNTIME_EXPORTS = ['SseError', 'createSseClient'];
 
-type PublicSseTypes = [CreateSseClientDependencies, SsePreparedRequest];
+type PublicSseTypes = [
+  CreateSseClientDependencies,
+  SseBodyInit,
+  SseCredentials,
+  SseFetch,
+  SseHeadersInit,
+  SsePreparedRequest,
+  SseReferrerPolicy,
+  SseRequestCache,
+  SseRequestMode,
+  SseRequestRedirect,
+];
 
 describe('public entries', () => {
   it('preserves session and Axios public exports and their option types', () => {

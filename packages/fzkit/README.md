@@ -117,7 +117,7 @@ async function onAuthRequired() {
 | `import { createHttpClient } from 'fzkit'`   | 根入口现为零 Axios 依赖（导出 `session` + `sse`），请改从 `fzkit/http-client` 导入 `createHttpClient`                                                                                                  |
 | `Credential` 仅含 4 个方法，刷新异常原样抛出 | 新增必选 `readonly active: boolean` 与 `assertActive(): void`（自定义实现/包装器需同步补齐）；刷新、映射与写入失败统一包装为 `CredentialError`（原始异常位于 `.cause`，可用 `isCredentialError` 判定） |
 | 默认安全读请求 401 重放会重入用户拦截器      | 所有鉴权重放与通用重试均在单一传输协调层内完成，用户 request/response 拦截器与 `transformRequest` 严格只执行一次                                                                                       |
-| `createHttpClient` 不限制跨域绝对 URL 注入   | 默认启用与 `attachAxiosSession` 一致的同源保护；跨域后端请在 `axiosConfig.baseURL` 显式配置服务源                                                                                                      |
+| `createHttpClient` 不限制跨域绝对 URL 注入   | HTTP 与 SSE 默认启用与 `attachAxiosSession` 一致的同源保护；跨域后端请在 `baseURL` 显式配置服务源                                                                                                      |
 | 0.3.x 运行时 legacy 守卫与 Node 18 支持      | 移除已废弃的 legacy 选项报错守卫与 `SsePreparedRequest.terminalError`；运行环境要求 Node.js `>=20`                                                                                                     |
 
 ## 从 0.2.x / 0.3.x 迁移
@@ -163,7 +163,7 @@ const options: AttachAxiosSessionOptions = {
 const detach = attachAxiosSession(instance, platform, options);
 ```
 
-停用时调用 `detach()`。只绑定可信服务专用实例。`createHttpClient` 与 `attachAxiosSession` 共享同一套传输协调核心：
+停用时调用 `detach()`。只绑定可信服务专用实例。由于 Axios 默认按 LIFO 顺序执行 request 拦截器，若未禁用 `legacyInterceptorReqResOrdering`，请在注册业务 request 拦截器之前调用 `attachAxiosSession`，以确保协调层在业务拦截器之后、底层 adapter 之前运行。`createHttpClient` 与 `attachAxiosSession` 共享同一套传输协调核心：
 
 - **统一管线**：鉴权注入、动态头刷新、鉴权重放与通用重试均位于用户 request 拦截器与 `transformRequest` 之后、纯 `dedupe` 与底层 adapter 之前。无论是否配置 `authReplayPolicy`，用户 request/response 拦截器（如 `res => res.data`）与 `transformRequest` 均严格只执行一次。
 - **统一同源边界**：两个 HTTP 入口默认只对与实例 `baseURL` 同源（无页面环境仅允许相对路径）且不含 `user:pass@` 的请求注入主会话凭据。
@@ -395,7 +395,7 @@ sub.close(); // 手动关闭：onClose 收到 'manual'，只触发一次
 - 支持 `GET`、`POST`、`params`（axios 序列化语义）和受控的 Fetch 字段；现代浏览器和 Node.js 20+ 内置 fetch 可直接使用，更早运行环境需注入兼容的 `fetch`。
 - `body` 走 fetch 原生语义（字符串 / Blob 等，不经过 axios 转换链）；对象用 `json` 快捷选项自动序列化，显式 `body` 与 `content-type` 优先。
 - 订阅对象提供 `state`，可用于连接状态指示；在 `onRetry` 回调内调用 `close()` 可中止本次重连。
-- 每次建连从凭据实例获取快照，`http.sse()` 重新调用 `headersProvider`。仅 GET 可在建连鉴权失败时恢复一次；建流成功后复位。绑定凭据的 POST 默认不开启传输重连。
+- 每次建连从凭据实例获取快照，`http.sse()` 重新调用 `headersProvider`。与 HTTP 一致，SSE 默认启用同源凭据保护：跨域或无 `baseURL` 的绝对地址（无页面来源环境）不注入主会话 token，也不触发恢复。仅 GET 可在建连鉴权失败时恢复一次；建流成功后复位。绑定凭据的 POST 默认不开启传输重连。
 - 鉴权拒绝优先于传输重连。即使 `unauthorizedStatusCode` 设为 429 或某个 5xx，无法恢复鉴权时也会通知订阅并关闭，不会自动重发 POST。
 - 默认在网络异常、EOF、429、5xx 后指数退避重连（1s ~ 30s）；`reconnect: false` 关闭传输重连，`maxRetries` 限制重试次数，`retryDelay` 可完全定制延迟（抛错视为终态失败）。
 - 服务端 `retry:` 提示约束 EOF 与空闲超时后的重连时机（缺失时退回指数退避）；网络错误类重连不受提示抬升延迟。

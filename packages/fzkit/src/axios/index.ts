@@ -27,7 +27,13 @@ export interface AttachAxiosSessionOptions {
   shouldRefreshByResponse?: (response: AxiosResponse<unknown>) => boolean;
 }
 
-/** 绑定到可信服务专用实例。刷新请求应使用未绑定该凭据的实例。 */
+/**
+ * 绑定到可信服务专用实例。刷新请求应使用未绑定该凭据的实例。
+ *
+ * Axios 默认按 LIFO 顺序执行 request 拦截器：若未禁用 `legacyInterceptorReqResOrdering`，
+ * 请在注册业务 request 拦截器之前调用 `attachAxiosSession`，以确保协调层在业务拦截器之后、
+ * 底层 adapter 之前运行（重放时不重复执行业务拦截器与 `transformRequest`）。
+ */
 export function attachAxiosSession(
   instance: AxiosInstance,
   credential: Credential,

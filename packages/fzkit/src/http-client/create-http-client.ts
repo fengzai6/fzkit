@@ -127,6 +127,7 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
       accessTokenHeaderName: name,
       accessTokenPrefix: prefix,
       defaultCredentials,
+      baseURL: () => instance.defaults.baseURL,
       resolveUrl: (path, stream) => {
         const { baseURL } = instance.defaults;
         const target = axios.getUri({ url: path, baseURL, params: stream.params });

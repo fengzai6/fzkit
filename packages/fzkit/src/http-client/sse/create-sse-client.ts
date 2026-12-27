@@ -76,6 +76,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let activeAttempt: ConnectionAttempt | undefined;
     let activeUrl: string | undefined;
+    let activeBaseUrl: string | undefined;
     let recovered = false;
 
     const isClosed = () => state === 'closed';
@@ -202,6 +203,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       try {
         if (!updated || activeUrl === undefined) {
           activeUrl = undefined;
+          activeBaseUrl = undefined;
         }
         const prepared = await prepareSseAttempt({
           url,
@@ -209,6 +211,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           options,
           lastEventId,
           cachedUrl: activeUrl,
+          cachedBaseURL: activeBaseUrl,
           updatedSnapshot: updated,
           credential,
           accessTokenHeaderName: dependencies.accessTokenHeaderName,
@@ -224,6 +227,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         });
         if (!prepared) return;
         activeUrl = prepared.activeUrl;
+        activeBaseUrl = prepared.baseURL;
         attempt.preparing = false;
 
         armConnectTimer(attempt);

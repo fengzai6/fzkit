@@ -10,14 +10,23 @@ export type {
   CredentialSnapshot,
   CredentialStore,
   CredentialToken,
+  Session,
 } from './session';
 export { createSseClient, SseError } from './sse';
 export type {
   CreateSseClientDependencies,
+  SseBodyInit,
   SseCloseReason,
+  SseCredentials,
   SseEvent,
+  SseFetch,
+  SseHeadersInit,
   SseOptions,
   SsePreparedRequest,
+  SseReferrerPolicy,
+  SseRequestCache,
+  SseRequestMode,
+  SseRequestRedirect,
   SseRetryInfo,
   SseRetryReason,
   SseState,

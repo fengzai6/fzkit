@@ -286,12 +286,17 @@ export const createCredential = <T = CredentialToken>(
   };
 };
 
+export interface Session<T extends Record<string, Credential> = Record<string, Credential>> {
+  readonly credentials: T;
+  logout(): Promise<void>;
+}
+
 /** 同一凭据可绑定多个服务。退出会等待全部凭据清理结束，若有失败，抛出第一个错误。 */
 export const createSession = <T extends Record<string, Credential>>({
   credentials,
 }: {
   credentials: T;
-}) => ({
+}): Session<T> => ({
   credentials,
   async logout() {
     const results = await Promise.allSettled(

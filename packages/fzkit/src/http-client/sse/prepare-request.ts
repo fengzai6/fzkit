@@ -1,5 +1,6 @@
 import type { Credential, CredentialSnapshot } from '../../session';
 import { DEFAULT_AUTH_HEADER } from '../constants';
+import { matchesServiceOrigin } from '../utils/origin';
 import { formatAccessToken } from '../utils/token';
 import type { SseBodyInit, SseHeadersInit, SseOptions } from './types';
 import { resolveSseUrl } from './utils';
@@ -16,6 +17,7 @@ export interface PrepareSseAttemptInput {
   options: SseOptions;
   lastEventId?: string;
   cachedUrl?: string;
+  cachedBaseURL?: string;
   updatedSnapshot?: CredentialSnapshot;
   credential?: Credential;
   accessTokenHeaderName?: string;
@@ -35,6 +37,7 @@ export interface PrepareSseAttemptInput {
 export interface PreparedSseAttempt {
   requestUrl: string;
   activeUrl: string;
+  baseURL?: string;
   headers: Headers;
   body: SseBodyInit | null | undefined;
   snapshot?: CredentialSnapshot;
@@ -53,13 +56,15 @@ export async function prepareSseAttempt(
 
   // 只有鉴权恢复复用被拒的目标，普通重连重新读取动态地址。
   let activeUrl: string;
+  let resolvedBaseURL: string | undefined;
   if (input.updatedSnapshot && input.cachedUrl !== undefined) {
     activeUrl = input.cachedUrl;
+    resolvedBaseURL = input.cachedBaseURL;
   } else {
-    const baseURL = typeof input.baseURL === 'function' ? input.baseURL() : input.baseURL;
+    resolvedBaseURL = typeof input.baseURL === 'function' ? input.baseURL() : input.baseURL;
     activeUrl = input.resolveUrl
       ? input.resolveUrl(input.url, options)
-      : resolveSseUrl(input.url, baseURL);
+      : resolveSseUrl(input.url, resolvedBaseURL);
   }
   input.onResolvedUrl?.(activeUrl);
 
@@ -88,8 +93,7 @@ export async function prepareSseAttempt(
     input.onResolvedUrl?.(activeUrl);
   }
 
-  const acceptsSession =
-    /^https?:$/.test(address.protocol) && !address.username && !address.password;
+  const acceptsSession = matchesServiceOrigin(resolvedBaseURL, activeUrl);
   if (credential && acceptsSession && !prepared.explicitAuthorization && !headers.has(headerName)) {
     credential.assertActive();
     snapshot = input.updatedSnapshot ?? (await credential.getCredential());
@@ -112,6 +116,7 @@ export async function prepareSseAttempt(
   return {
     requestUrl: fetchBase ? address.href : activeUrl,
     activeUrl,
+    baseURL: resolvedBaseURL,
     headers,
     body,
     snapshot,

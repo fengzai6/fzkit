@@ -8,11 +8,11 @@ Status: implemented
 
 ## Decision
 
-1. **单一传输协调层（`createHttpClient` 与 `attachAxiosSession` 共享）**：鉴权注入、动态头刷新、同源校验（`matchesService`）、鉴权恢复重放（单条请求内最多 1 次，独立于 `retryPolicy.maxRetries`）、可取消退避等待（`waitWithCancel`）以及单次 `transformResponse` 接管统一下沉到用户 request 拦截器与 `transformRequest` 之后、纯 `dedupe` 与底层 adapter 之前。删除影子 `new Axios()`、`isShallowCopy`、`WeakMap`、`REQUEST_ID` 及全部 `__*` 私有字段。
+1. **单一传输协调层（`createHttpClient` 与 `attachAxiosSession` 共享）**：鉴权注入、动态头刷新、同源校验（`matchesService` 委托给零 Axios 依赖的 `matchesServiceOrigin`）、鉴权恢复重放（单条请求内最多 1 次，独立于 `retryPolicy.maxRetries`）、可取消退避等待（`waitWithCancel`）以及单次 `transformResponse` 接管统一下沉到用户 request 拦截器与 `transformRequest` 之后、纯 `dedupe` 与底层 adapter 之前。删除影子 `new Axios()`、`isShallowCopy`、`WeakMap`、`REQUEST_ID` 及全部 `__*` 私有字段。SSE（`http.sse()` 与独立 `createSseClient`）复用同一 `matchesServiceOrigin`，确保跨协议同源凭据边界一致。
 2. **纯职责 `dedupe`**：移除 `captureGuard`、`onInvalidReplay` 与 `replayGuard`，上下文（`authFingerprint` 与 `providerHeaders` 快照）经参数显式传入 `DedupeDispatch` 与 `DedupeManager.getKey`。
 3. **公开一等 `Credential` 契约**：删除 `credential-read.ts` 与全部 `Symbol.for` 属性。`Credential` 公开 `readonly active: boolean` 与 `assertActive(): void`；新增 `CredentialError`（`code: 'cleared' | 'recursive' | 'foreign-snapshot' | 'expired' | 'refresh-failed'`，原始错误置于 `cause`）与 `isCredentialError`。`store.read()` 异常原样抛出以便 `createHttpClient` 归类为 `'request'`；自定义 `Credential` 在 `recover()` 中抛出的非状态类异常经 `onRefreshError` 兜底归类为 `'refresh'`。
 4. **`attachAxiosSession` 生产级配置对齐**：导出 `AttachAxiosSessionOptions`，开放 `accessTokenHeaderName`、`accessTokenPrefix`、`unauthorizedStatusCode`、`skipRefreshUrls`、`authReplayPolicy` 与 `shouldRefreshByResponse`。
-5. **零 Axios 根门面与工程护栏**：根入口 `fzkit` 聚合导出 `fzkit/session` 与 `fzkit/sse`，`createHttpClient` 统一由 `fzkit/http-client` 提供。声明 `engines: { "node": ">=20" }`，以 `oxlint` 替换重复 `tsc` 的 `lint` 脚本，CI 覆盖 Node 20/24、`format:check`、无 Axios 独立消费及 `axios@1.7.0` + `typescript@5.9.3` 兼容性验证（`check:compat`）。SSE 客户端拆分为 `prepare-request.ts`、`stream-consumer.ts` 与 `create-sse-client.ts`。
+5. **零 Axios 根门面与工程护栏**：根入口 `fzkit` 聚合导出 `fzkit/session`（含 `Session<T>`）与 `fzkit/sse`（含 `SseFetch`、`SseBodyInit`、`SseHeadersInit`、`SseCredentials` 等辅助类型），`createHttpClient` 统一由 `fzkit/http-client` 提供。声明 `engines: { "node": ">=20" }`，以 `oxlint` 替换重复 `tsc` 的 `lint` 脚本，CI 与 `publish-npm.yml` 覆盖 `format:check`、`lint`、Node 20/24、无 Axios 独立消费及 `axios@1.7.0` + `typescript@5.9.3` 兼容性验证（`check:compat`）。SSE 客户端拆分为 `prepare-request.ts`、`stream-consumer.ts` 与 `create-sse-client.ts`。
 
 跨协议凭据共享与重放安全边界见[跨协议凭据与刷新结果的边界](./2026-12-15-session-credentials.md)，泛型存储与快照发布规则见[泛型存储与传输快照的边界](./2026-12-15-credential-store.md)。
 

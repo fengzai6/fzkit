@@ -41,7 +41,7 @@ export interface DedupePolicy {
    *
    * 默认实现纳入：
    * - `headersProvider()` 返回值快照（已剔除鉴权 header）
-   * - 鉴权指纹（bare token / `__empty__` / `__none__`）
+   * - 鉴权指纹：未配置 `credential` 时为 `bare token` / `__empty__` / `__none__`；配置 `credential` 时前置 `<version>:` 或 `explicit:`（如 `0:<token>`、`explicit:<token>`）
    * 不纳入调用方 `config.headers` 原文。
    * params 稳定序列化支持 plain object / array / URLSearchParams / Date / Map / Set；
    * 循环引用会抛错，避免误合并。

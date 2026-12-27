@@ -10,8 +10,28 @@ import {
   type CredentialErrorCode,
   type CredentialOptions,
   type CredentialStore,
+  type Session,
+  type SseBodyInit,
+  type SseCredentials,
+  type SseFetch,
+  type SseHeadersInit,
+  type SseReferrerPolicy,
+  type SseRequestCache,
+  type SseRequestMode,
+  type SseRequestRedirect,
   type SseSubscription,
 } from 'fzkit';
+import type { Session as EntrySession } from 'fzkit/session';
+import type {
+  SseBodyInit as EntrySseBodyInit,
+  SseCredentials as EntrySseCredentials,
+  SseFetch as EntrySseFetch,
+  SseHeadersInit as EntrySseHeadersInit,
+  SseReferrerPolicy as EntrySseReferrerPolicy,
+  SseRequestCache as EntrySseRequestCache,
+  SseRequestMode as EntrySseRequestMode,
+  SseRequestRedirect as EntrySseRequestRedirect,
+} from 'fzkit/sse';
 import { attachAxiosSession, type AttachAxiosSessionOptions } from 'fzkit/axios';
 import {
   createHttpClient,
@@ -75,8 +95,32 @@ if (isCredentialError(credError, code)) {
 void active;
 createCredential<Login>(options);
 createCredential({ cookie: true, refresh: async () => {} });
-const session = createSession({ credentials: { credential } });
+const session: Session<{ credential: Credential }> = createSession({
+  credentials: { credential },
+});
+const entrySession: EntrySession<{ credential: Credential }> = session;
+type SseAuxTypes = [
+  SseBodyInit,
+  SseCredentials,
+  SseFetch,
+  SseHeadersInit,
+  SseReferrerPolicy,
+  SseRequestCache,
+  SseRequestMode,
+  SseRequestRedirect,
+  EntrySseBodyInit,
+  EntrySseCredentials,
+  EntrySseFetch,
+  EntrySseHeadersInit,
+  EntrySseReferrerPolicy,
+  EntrySseRequestCache,
+  EntrySseRequestMode,
+  EntrySseRequestRedirect,
+];
+const sseAuxTypes: SseAuxTypes | undefined = undefined;
 void session;
+void entrySession;
+void sseAuxTypes;
 
 const authReplayPolicy: AuthReplayPolicy = {
   methods: ['GET', 'POST'] as const,
