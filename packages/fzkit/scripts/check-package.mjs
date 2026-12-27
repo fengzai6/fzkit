@@ -56,8 +56,12 @@ function assertNoAxiosImport(packageDir) {
     'dist/index.d.cts',
     'dist/session/index.mjs',
     'dist/session/index.cjs',
+    'dist/session/index.d.mts',
+    'dist/session/index.d.cts',
     'dist/sse/index.mjs',
     'dist/sse/index.cjs',
+    'dist/sse/index.d.mts',
+    'dist/sse/index.d.cts',
   ]) {
     const content = readFileSync(join(packageDir, rel), 'utf8');
     assert.equal(

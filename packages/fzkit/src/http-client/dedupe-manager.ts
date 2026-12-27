@@ -11,6 +11,8 @@ import { queryBrand } from './utils/replay-query';
 export interface SharedPendingEntry<T = unknown> {
   /** 底层网络 Promise（结果会被各 consumer fork） */
   promise: Promise<T>;
+  /** 校验共享发送配置未被适配器篡改 */
+  isSharedConfigUnchanged?: () => boolean;
   /** 内部 AbortController：仅在 refCount 归零或 shared timeout 时 abort */
   controller: AbortController;
   /** 仍在等待结果的消费者数量 */

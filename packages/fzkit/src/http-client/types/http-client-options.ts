@@ -179,8 +179,8 @@ export interface HttpClientOptions {
    *
    * error 类型为 AxiosError | Error：
    * - 请求失败时为 AxiosError，可通过 axios.isAxiosError(error) 收敛访问 response/config
-   * - 刷新失败时可能为 AxiosError 或业务侧抛出的任意 Error
-   * - 登录过期等内部构造的错误为普通 Error
+   * - 内置 `createCredential` 刷新失败时为 `CredentialError`（`code: 'refresh-failed' | 'expired'`，原始异常位于 `.cause`）；自定义 `Credential` 若抛出其他错误也会按 `'refresh'` 归类
+   * - 已清理、递归刷新等非刷新状态错误归类为 `'request'`
    */
   onError?: (
     error: AxiosError | Error,

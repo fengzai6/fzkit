@@ -83,7 +83,10 @@ export async function prepareSseAttempt(
   const headerName = input.accessTokenHeaderName ?? DEFAULT_AUTH_HEADER.name;
   const fetchBase = globalThis.document?.baseURI ?? globalThis.location?.href;
   const address = new URL(activeUrl, fetchBase ?? 'http://localhost');
-  if (fetchBase) activeUrl = address.href;
+  if (fetchBase) {
+    activeUrl = address.href;
+    input.onResolvedUrl?.(activeUrl);
+  }
 
   const acceptsSession =
     /^https?:$/.test(address.protocol) && !address.username && !address.password;

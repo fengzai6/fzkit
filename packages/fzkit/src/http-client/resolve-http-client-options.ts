@@ -12,7 +12,7 @@ export const resolveHttpClientOptions = (options: HttpClientOptions) => ({
   headersProvider: options.headersProvider,
   unauthorizedStatusCode: options.unauthorizedStatusCode ?? DEFAULT_UNAUTHORIZED_STATUS_CODE,
   skipRefreshUrls: options.skipRefreshUrls ?? [],
-  shouldRefreshByResponse: options.shouldRefreshByResponse ?? (() => false),
+  shouldRefreshByResponse: options.shouldRefreshByResponse,
   onBusinessResponse: options.onBusinessResponse,
   onError: options.onError,
 });

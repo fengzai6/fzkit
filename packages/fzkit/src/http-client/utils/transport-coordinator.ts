@@ -5,6 +5,7 @@ import axios, {
   type InternalAxiosRequestConfig,
 } from 'axios';
 import { isCredentialError, type Credential, type CredentialSnapshot } from '../../session';
+import { isSharedConfigMutated } from '../create-dedupe-adapter';
 import type { DedupeContext } from '../types/common';
 import type { AuthReplayPolicy, RetryPolicy } from '../types/http-client-options';
 import {
@@ -50,15 +51,29 @@ const clearTransforms = (
   }
 };
 
-const matchesFailureConfig = (request: InternalAxiosRequestConfig, failure: unknown): boolean => {
+const matchesFailureConfig = (
+  request: InternalAxiosRequestConfig,
+  failure: unknown,
+  headerName: string
+): boolean => {
   if (!axios.isAxiosError(failure) || !failure.config || failure.config === request) return true;
-  const failed = failure.config;
-  return (
-    failed.method?.toLowerCase() === request.method?.toLowerCase() &&
-    failed.url === request.url &&
-    failed.baseURL === request.baseURL &&
-    failed.data === request.data
-  );
+  try {
+    const failed = failure.config;
+    return (
+      !failed.auth === !request.auth &&
+      failed.method?.toLowerCase() === request.method?.toLowerCase() &&
+      failed.url === request.url &&
+      failed.baseURL === request.baseURL &&
+      failed.allowAbsoluteUrls === request.allowAbsoluteUrls &&
+      failed.params === request.params &&
+      failed.paramsSerializer === request.paramsSerializer &&
+      failed.data === request.data &&
+      AxiosHeaders.from(failed.headers).get(headerName) ===
+        AxiosHeaders.from(request.headers).get(headerName)
+    );
+  } catch {
+    return false;
+  }
 };
 
 /**
@@ -92,7 +107,6 @@ export async function executeWithTransportCoordinator(
   } = options;
 
   const savedTransforms = request.transformResponse;
-  const needsLocalTransform = Boolean(shouldRefreshByResponse || retryPolicy);
   const headers = AxiosHeaders.from(request.headers);
   request.headers = headers;
 
@@ -152,7 +166,6 @@ export async function executeWithTransportCoordinator(
     };
 
     const guard = captureReplayGuard(request, headerName);
-    const attemptUnchanged = () => guard() && (memoizer?.unchanged() ?? true);
     const replayableForAuth = Boolean(
       credentialEligible &&
       credential &&
@@ -179,6 +192,14 @@ export async function executeWithTransportCoordinator(
       failure = error;
     }
 
+    const sharedResultTarget = !hasFailure ? response : failure;
+    const sharedMutated =
+      sharedResultTarget !== null &&
+      sharedResultTarget !== undefined &&
+      typeof sharedResultTarget === 'object' &&
+      isSharedConfigMutated(sharedResultTarget);
+    const attemptUnchanged = () => !sharedMutated && guard() && (memoizer?.unchanged() ?? true);
+
     const isUnauthorizedResponse =
       (!hasFailure && response?.status === unauthorizedStatusCode) ||
       (hasFailure &&
@@ -188,7 +209,9 @@ export async function executeWithTransportCoordinator(
     const shouldTransformNow =
       Boolean(savedTransforms) &&
       !isCanceled(request) &&
-      (needsLocalTransform || (isUnauthorizedResponse && replayableForAuth));
+      ((hasFailure && Boolean(retryPolicy)) ||
+        Boolean(shouldRefreshByResponse) ||
+        (isUnauthorizedResponse && replayableForAuth));
 
     if (shouldTransformNow) {
       try {
@@ -203,51 +226,44 @@ export async function executeWithTransportCoordinator(
         throw transformError;
       }
       if (isCanceled(request)) {
+        if (transformed) clearTransforms(request, savedTransforms);
         throw createCanceledError(request);
       }
     }
 
-    let unauthorizedResponse: AxiosResponse | undefined;
-    let isHttpUnauthorized = false;
+    try {
+      let unauthorizedResponse: AxiosResponse | undefined;
+      let isHttpUnauthorized = false;
 
-    if (!hasFailure && response) {
-      if (response.status === unauthorizedStatusCode) {
-        isHttpUnauthorized = true;
-        unauthorizedResponse = response;
-      } else if (
-        replayableForAuth &&
-        attemptUnchanged() &&
-        shouldRefreshByResponse?.(response) === true
-      ) {
-        unauthorizedResponse = response;
-      }
-    } else if (
-      hasFailure &&
-      axios.isAxiosError(failure) &&
-      failure.response?.status === unauthorizedStatusCode
-    ) {
-      isHttpUnauthorized = true;
-      unauthorizedResponse = failure.response;
-    }
-
-    if (unauthorizedResponse) {
-      let allowedForReplay = false;
-      if (
-        credential &&
-        usedSnapshot &&
-        replayableForAuth &&
-        attemptUnchanged() &&
-        (!hasFailure || matchesFailureConfig(request, failure))
-      ) {
-        try {
-          allowedForReplay = allowsAuthReplay(request, unauthorizedResponse, authReplayPolicy);
-        } catch (error) {
-          if (transformed) clearTransforms(request, savedTransforms);
-          throw error;
+      if (!hasFailure && response) {
+        if (response.status === unauthorizedStatusCode) {
+          isHttpUnauthorized = true;
+          unauthorizedResponse = response;
+        } else if (
+          replayableForAuth &&
+          attemptUnchanged() &&
+          shouldRefreshByResponse?.(response) === true
+        ) {
+          unauthorizedResponse = response;
         }
+      } else if (
+        hasFailure &&
+        axios.isAxiosError(failure) &&
+        failure.response?.status === unauthorizedStatusCode
+      ) {
+        isHttpUnauthorized = true;
+        unauthorizedResponse = failure.response;
       }
-      if (allowedForReplay && credential && usedSnapshot) {
-        try {
+
+      if (unauthorizedResponse) {
+        if (
+          credential &&
+          usedSnapshot &&
+          replayableForAuth &&
+          attemptUnchanged() &&
+          (!hasFailure || matchesFailureConfig(request, failure, headerName)) &&
+          allowsAuthReplay(request, unauthorizedResponse, authReplayPolicy)
+        ) {
           if (isCanceled(request)) {
             throw createCanceledError(request);
           }
@@ -266,35 +282,35 @@ export async function executeWithTransportCoordinator(
           if (!attemptUnchanged()) {
             throw createCanceledError(request);
           }
-        } catch (error) {
-          if (transformed) clearTransforms(request, savedTransforms);
-          throw error;
+          authRetried = true;
+          continue;
         }
-        authRetried = true;
-        continue;
+
+        if (isHttpUnauthorized) {
+          if (transformed) clearTransforms(request, savedTransforms);
+          if (hasFailure) throw failure;
+          return response!;
+        }
       }
 
-      if (isHttpUnauthorized) {
-        if (transformed) clearTransforms(request, savedTransforms);
-        if (hasFailure) throw failure;
-        return response!;
+      if (
+        hasFailure &&
+        retryPolicy &&
+        !isCanceled(request) &&
+        reusableBody(request.data) &&
+        attemptUnchanged() &&
+        matchesFailureConfig(request, failure, headerName)
+      ) {
+        if (retryPolicy.shouldRetry(failure, retryCount) && retryCount < retryPolicy.maxRetries) {
+          const delay = retryPolicy.retryDelay(retryCount);
+          retryCount += 1;
+          await waitWithCancel(delay, request);
+          continue;
+        }
       }
-    }
-
-    if (
-      hasFailure &&
-      retryPolicy &&
-      !isCanceled(request) &&
-      reusableBody(request.data) &&
-      attemptUnchanged() &&
-      matchesFailureConfig(request, failure)
-    ) {
-      if (retryPolicy.shouldRetry(failure, retryCount) && retryCount < retryPolicy.maxRetries) {
-        const delay = retryPolicy.retryDelay(retryCount);
-        retryCount += 1;
-        await waitWithCancel(delay, request);
-        continue;
-      }
+    } catch (error) {
+      if (transformed) clearTransforms(request, savedTransforms);
+      throw error;
     }
 
     if (transformed) {

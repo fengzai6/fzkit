@@ -3,6 +3,7 @@ import axios, { AxiosError } from 'axios';
 import type { DedupeManager, SharedPendingEntry } from './dedupe-manager';
 import type { DedupeContext } from './types/common';
 import type { FzkitInterceptedRequestConfig } from './types/fzkit-request-config';
+import { captureReplayGuard } from './utils/can-replay';
 import { resolveAdapter } from './utils/resolve-adapter';
 import {
   cloneDeep,
@@ -57,6 +58,14 @@ export type DedupeDispatch = (
 ) => Promise<AxiosResponse>;
 
 /**
+ * 在请求合并场景下返回包含共享配置完整性标记的结果；不接收外部业务回调或反向钩子。
+ *
+ * @internal
+ */
+export const isSharedConfigMutated = (target: object): boolean => mutatedSharedResults.has(target);
+const mutatedSharedResults = new WeakSet<object>();
+
+/**
  * 纯职责 adapter 层 in-flight GET 合并。
  *
  * - 共享底层网络 Promise + 内部 AbortController
@@ -64,7 +73,7 @@ export type DedupeDispatch = (
  * - 消费者取消仅为逻辑取消；refCount 归零才物理 abort
  * - shared timeout 取参与者中的 max(timeout)；任一无限则 shared 不强制超时
  * - 成功响应与错误响应仅深拷贝 data，避免消费者互相污染
- * - 不感知鉴权重放或重试策略
+ * - 不感知鉴权重放或重试策略；仅如实标记共享发送配置是否被适配器改写
  *
  * @internal
  */
@@ -72,10 +81,12 @@ export const createDedupeAdapter = ({
   underlyingAdapter,
   dedupeManager,
   clientDedupeEnabled,
+  authHeaderName,
 }: {
   underlyingAdapter: InternalAxiosRequestConfig['adapter'];
   dedupeManager: DedupeManager;
   clientDedupeEnabled: boolean;
+  authHeaderName?: string;
 }): DedupeDispatch => {
   const dispatch = (config: InternalAxiosRequestConfig): Promise<AxiosResponse> =>
     Promise.resolve(resolveAdapter(underlyingAdapter, config)(config));
@@ -94,8 +105,13 @@ export const createDedupeAdapter = ({
       timeout: 0,
     } as InternalAxiosRequestConfig;
 
+    const isSharedConfigUnchanged = authHeaderName
+      ? captureReplayGuard(sharedConfig, authHeaderName)
+      : undefined;
+
     return {
       promise: dispatch(sharedConfig),
+      isSharedConfigUnchanged,
       controller,
       refCount: 0,
       timeouts: [],
@@ -146,19 +162,25 @@ export const createDedupeAdapter = ({
         }, timeoutMs);
       }
 
+      const checkMutated = () =>
+        entry.isSharedConfigUnchanged !== undefined && entry.isSharedConfigUnchanged() === false;
+
       void entry.promise.then(
         (response) => {
           if (isCanceled(config)) {
             onConsumerLeave(createCanceledError(config));
             return;
           }
-          settle(() =>
-            resolve({
+          const mutated = checkMutated();
+          settle(() => {
+            const forked = {
               ...response,
               data: cloneDeep(response.data),
               config,
-            })
-          );
+            };
+            if (mutated) mutatedSharedResults.add(forked);
+            resolve(forked);
+          });
         },
         (error) => {
           if (isCanceled(config)) {
@@ -179,7 +201,14 @@ export const createDedupeAdapter = ({
             return;
           }
 
-          settle(() => reject(forkError(error, config)));
+          const mutated = checkMutated();
+          settle(() => {
+            const forked = forkError(error, config);
+            if (mutated && forked !== null && typeof forked === 'object') {
+              mutatedSharedResults.add(forked);
+            }
+            reject(forked);
+          });
         }
       );
     });

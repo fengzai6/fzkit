@@ -355,4 +355,37 @@ describe('unified HTTP transport pipeline & session contract', () => {
     expect(newOrigin.data).toBe('Bearer token');
     expect(readSpy).toHaveBeenCalledOnce();
   });
+
+  it('does not rerun transformResponse when shouldRetry or retryDelay throws an AxiosError with response', async () => {
+    for (const throwIn of ['shouldRetry', 'retryDelay'] as const) {
+      const transformCount = vi.fn();
+      const policyError = () => {
+        throw new AxiosError(`${throwIn} failed`, 'ERR_BAD_RESPONSE', undefined, null, {
+          status: 502,
+          statusText: 'Bad Gateway',
+          headers: {},
+          data: '{"reason":"boom"}',
+          config: {} as AxiosResponse['config'],
+        });
+      };
+      const http = createHttpClient({
+        retryPolicy: {
+          maxRetries: 1,
+          shouldRetry: throwIn === 'shouldRetry' ? policyError : () => true,
+          retryDelay: throwIn === 'retryDelay' ? policyError : () => 0,
+        },
+        axiosConfig: {
+          transformResponse: [
+            (raw: unknown) => {
+              transformCount();
+              return typeof raw === 'string' ? JSON.parse(raw) : raw;
+            },
+          ],
+        },
+      });
+      queueAxiosError({ status: 503, data: '{"retry":true}' });
+      await expect(http.get('/orders')).rejects.toThrow(`${throwIn} failed`);
+      expect(transformCount).toHaveBeenCalledTimes(1);
+    }
+  });
 });

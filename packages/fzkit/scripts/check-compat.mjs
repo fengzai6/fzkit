@@ -88,24 +88,47 @@ try {
   for (const mode of ['module', 'commonjs']) {
     const load = (spec) => (mode === 'module' ? `await import('${spec}')` : `require('${spec}')`);
     const script = `
-      const axios = (${load('axios')}).default ?? ${load('axios')};
-      const root = ${load('fzkit')};
-      const session = ${load('fzkit/session')};
-      const sse = ${load('fzkit/sse')};
-      const axiosAdapter = ${load('fzkit/axios')};
-      const httpClient = ${load('fzkit/http-client')};
-      const credential = root.createCredential({ store: { read: () => 'old' }, refresh: () => 'new' });
-      if (!credential.active) throw Error('Expected active credential');
-      credential.assertActive();
-      const detach = axiosAdapter.attachAxiosSession(axios.create({ baseURL: 'https://api.example' }), credential, {
-        accessTokenHeaderName: 'X-Token',
-        accessTokenPrefix: '',
-      });
-      detach();
-      const client = httpClient.createHttpClient({ axiosConfig: { baseURL: 'https://api.example' }, credential });
-      if (typeof client.sse !== 'function' || typeof session.createSession !== 'function' || typeof sse.createSseClient !== 'function') {
-        throw Error('Missing runtime API in compat consumer');
-      }
+      (async () => {
+        const axios = (${load('axios')}).default ?? ${load('axios')};
+        const root = ${load('fzkit')};
+        const session = ${load('fzkit/session')};
+        const sse = ${load('fzkit/sse')};
+        const axiosAdapter = ${load('fzkit/axios')};
+        const httpClient = ${load('fzkit/http-client')};
+        const credential = root.createCredential({ store: { read: () => 'old' }, refresh: () => 'new' });
+        if (!credential.active) throw Error('Expected active credential');
+        credential.assertActive();
+        const detach = axiosAdapter.attachAxiosSession(axios.create({ baseURL: 'https://api.example' }), credential, {
+          accessTokenHeaderName: 'X-Token',
+          accessTokenPrefix: '',
+        });
+        detach();
+        let attempts = 0;
+        const client = httpClient.createHttpClient({
+          axiosConfig: {
+            baseURL: 'https://api.example',
+            adapter: async (config) => {
+              attempts += 1;
+              const token = config.headers?.get?.('Authorization') ?? config.headers?.Authorization;
+              if (attempts === 1) {
+                if (token !== 'Bearer old') throw Error('Expected initial token, got ' + token);
+                return { status: 200, statusText: 'OK', headers: {}, data: JSON.stringify({ code: 40101 }), config };
+              }
+              if (token !== 'Bearer new') throw Error('Expected refreshed token, got ' + token);
+              return { status: 200, statusText: 'OK', headers: {}, data: JSON.stringify({ code: 0, ok: true }), config };
+            },
+          },
+          credential,
+          shouldRefreshByResponse: (res) => res.data && res.data.code === 40101,
+        });
+        const res = await client.get('/profile');
+        if (attempts !== 2 || !res.data || res.data.ok !== true) {
+          throw Error('Compat coordinator flow failed');
+        }
+        if (typeof client.sse !== 'function' || typeof session.createSession !== 'function' || typeof sse.createSseClient !== 'function') {
+          throw Error('Missing runtime API in compat consumer');
+        }
+      })().catch((err) => { console.error(err); process.exit(1); });
     `;
     execFileSync(process.execPath, [`--input-type=${mode}`, '-e', script], {
       cwd: tempDir,

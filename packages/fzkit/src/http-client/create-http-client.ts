@@ -48,6 +48,7 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
       underlyingAdapter: underlying,
       dedupeManager,
       clientDedupeEnabled,
+      authHeaderName: name,
     });
     const coordinated: AxiosAdapter = (request) => {
       // 还原 adapter，避免底层 axios.getAdapter 解析时递归命中协调器。
@@ -62,7 +63,7 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
           accessTokenPrefix: prefix,
           unauthorizedStatusCode,
           skipRefreshUrls,
-          shouldRefreshByResponse: options.shouldRefreshByResponse,
+          shouldRefreshByResponse: settings.shouldRefreshByResponse,
           retryPolicy,
           headersProvider,
           onRefreshError(error) {
@@ -80,7 +81,7 @@ export const createHttpClient = (options: HttpClientOptions = {}): HttpClientIns
 
   instance.defaults.adapter = wrapAdapter(baseAdapter);
 
-  // 仅包装请求级自定义 adapter，不依赖 request 拦截器顺序读取 headers/url/data。
+  // 仅包装请求级自定义 adapter（勿在晚于本拦截器执行的 request 拦截器内覆写 config.adapter，否则会绕过协调层）。
   instance.interceptors.request.use((config) => {
     const custom = config.adapter;
     if (custom && (typeof custom !== 'function' || !wrappedAdapters.has(custom))) {

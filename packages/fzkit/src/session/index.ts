@@ -202,7 +202,12 @@ export const createCredential = <T = CredentialToken>(
       value = await invokeRefresh();
     } catch (error) {
       if (options.isExpired?.(error)) return expire(error);
-      if (isCredentialError(error)) throw error;
+      if (
+        (clearing && isCredentialError(error, 'cleared')) ||
+        (invokingRefresh && isCredentialError(error, 'recursive'))
+      ) {
+        throw error;
+      }
       throw toCredentialError('refresh-failed', 'Credential refresh failed', error);
     }
     assertActive();
@@ -210,7 +215,6 @@ export const createCredential = <T = CredentialToken>(
     try {
       projected = resolve(value);
     } catch (error) {
-      if (isCredentialError(error)) throw error;
       throw toCredentialError('refresh-failed', 'Credential refresh failed', error);
     }
     assertActive();
@@ -220,7 +224,6 @@ export const createCredential = <T = CredentialToken>(
         writing = Promise.resolve()
           .then(() => options.store.write!(value))
           .catch((error) => {
-            if (isCredentialError(error)) throw error;
             throw toCredentialError('refresh-failed', 'Credential refresh failed', error);
           });
         try {

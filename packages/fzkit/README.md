@@ -108,7 +108,7 @@ async function onAuthRequired() {
 
 仅握手鉴权的连接保持原状，下次握手取新快照。服务端仅提示过期时不必重连。保留原始快照，不要复制、序列化或打印；忽略已被替换的连接事件。退出时停止重连、关闭连接并 `await session.logout()`，切换用户后创建新实例。
 
-## 从 0.4.x 迁移到 0.5.0
+## 从 0.4.x 迁移到下一主版本（`[Unreleased]`）
 
 以下为本次架构重构的破坏性变更：
 
@@ -138,7 +138,7 @@ async function onAuthRequired() {
 | `AccessTokenDetail` / `AccessTokenResult` / `ErrorMessages`                                  | 删除旧类型导入。业务对象直接用 `T`，标准映射结果可用 `fzkit/session` 的 `CredentialToken`，空值另加 `null`             |
 | 独立 SSE 的 `createAuthSession`、`getUsedToken`、`SseAuthSession`、`SseUnauthorizedDecision` | 改传 `credential`，`prepareHeaders` 不再接收第 4 个参数；续期异常关闭订阅，不再产生 `transient` 重连原因               |
 
-旧版 HTTP 配置不能混用，运行时遇到已移除的配置会报错。没有自动续期需求时可直接使用 `createHttpClient({ axiosConfig })`，通过默认或请求级 headers 提供静态鉴权。不要为静态 token 构造一个总是返回 `null` 的续期函数。
+旧版 HTTP 配置不能混用（运行时 legacy 选项报错守卫已移除，现由 TypeScript 类型定义与本迁移文档约束）。没有自动续期需求时可直接使用 `createHttpClient({ axiosConfig })`，通过默认或请求级 headers 提供静态鉴权。不要为静态 token 构造一个总是返回 `null` 的续期函数。
 
 旧版 HTTP 的 `getAccessToken` 把 `expiresAt: 0` 视为未提供过期时间。`createCredential` 把 `0` 当作毫秒时间戳，表示已经过期。如果业务用 `0` 表示未知，请在 `resolve` 中转换，例如 `expiresAt: value.expiresAt === 0 ? undefined : value.expiresAt`。省略过期时间时，库仍会尝试读取 JWT 的 `exp`。
 
@@ -167,6 +167,7 @@ const detach = attachAxiosSession(instance, platform, options);
 
 - **统一管线**：鉴权注入、动态头刷新、鉴权重放与通用重试均位于用户 request 拦截器与 `transformRequest` 之后、纯 `dedupe` 与底层 adapter 之前。无论是否配置 `authReplayPolicy`，用户 request/response 拦截器（如 `res => res.data`）与 `transformRequest` 均严格只执行一次。
 - **统一同源边界**：两个 HTTP 入口默认只对与实例 `baseURL` 同源（无页面环境仅允许相对路径）且不含 `user:pass@` 的请求注入主会话凭据。
+- **自定义 adapter 边界**：请在 `axiosConfig.adapter` 或单次请求配置中传入自定义 `adapter`，不要在晚于协调层执行的 request 拦截器中覆写 `config.adapter`（例如禁用 `legacyInterceptorReqResOrdering` 后再注册的用户拦截器），否则会绕过传输协调层。
 - **单次响应转换**：配置 `shouldRefreshByResponse` 或 `retryPolicy`（或候选鉴权拒绝响应进入重放判定）时，协调层执行单次 `transformResponse` 并屏蔽 Axios 二次转换，保证业务回调拿到已解析数据。
 - **可取消退避与不可重放体保护**：`retryDelay` 等待期间响应 `signal` / `cancelToken` 立即中断；通用重试与鉴权重放均拒绝重放不可重用请求体（如一次性流）。单条请求内鉴权恢复最多 1 次，独立于 `retryPolicy.maxRetries` 计数。
 
