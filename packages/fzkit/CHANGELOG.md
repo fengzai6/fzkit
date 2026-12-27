@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
 ### Breaking Changes
 
 - 根入口 `fzkit` 改为零 Axios 依赖核心门面，聚合导出 `fzkit/session` 与 `fzkit/sse`。`createHttpClient` 请改从 `fzkit/http-client` 导入。
