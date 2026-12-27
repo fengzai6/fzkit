@@ -4,6 +4,7 @@
  * @internal
  */
 import axios, { AxiosError } from 'axios';
+import { isCredentialError } from '../../session';
 import type { ErrorContext } from '../types/common';
 import { cloneDeep } from './common';
 
@@ -31,10 +32,10 @@ export const normalizeError = (error: unknown): Error => {
   }
 };
 
-/**
- * 分叉错误实例，避免共享 Promise rejection 让多个消费者拿到同一引用。
- */
-export const cloneError = (error: unknown): unknown => {
+const cloneErrorInternal = (error: unknown, seen: WeakMap<object, unknown>): unknown => {
+  if (error === null || typeof error !== 'object') return error;
+  if (seen.has(error)) return seen.get(error);
+
   const isAxios = axios.isAxiosError(error);
   let forked: Error;
   if (typeof DOMException !== 'undefined' && error instanceof DOMException) {
@@ -46,6 +47,8 @@ export const cloneError = (error: unknown): unknown => {
   } else {
     return error;
   }
+
+  seen.set(error, forked);
 
   if (error instanceof Error) Object.setPrototypeOf(forked, Object.getPrototypeOf(error));
   const properties: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(error);
@@ -59,6 +62,17 @@ export const cloneError = (error: unknown): unknown => {
       configurable: true,
     };
   }
+  if (
+    isCredentialError(error) &&
+    properties.cause &&
+    'value' in properties.cause &&
+    properties.cause.value !== undefined
+  ) {
+    properties.cause = {
+      ...properties.cause,
+      value: cloneErrorInternal(properties.cause.value, seen),
+    };
+  }
   if (isAxios && error.response) {
     properties.response = {
       value: { ...error.response, data: cloneDeep(error.response.data) },
@@ -70,6 +84,11 @@ export const cloneError = (error: unknown): unknown => {
 
   return Object.defineProperties(forked, properties);
 };
+
+/**
+ * 分叉错误实例（含嵌套 cause），避免共享 Promise rejection 让多个消费者拿到同一引用。
+ */
+export const cloneError = (error: unknown): unknown => cloneErrorInternal(error, new WeakMap());
 
 /**
  * 调用错误回调，返回最终错误。

@@ -145,9 +145,11 @@ describe('adversarial / auth-refresh', () => {
           skipRefreshUrls: ['/auth'],
         });
 
+        let pathAttempt = 0;
         queueMatchedHandler(
-          (config) => config.url === path && !(config as any).__authRetried,
+          (config) => config.url === path && pathAttempt === 0,
           async () => {
+            pathAttempt += 1;
             throw { status: 401, data: { message: 'unauthorized' } };
           }
         );
@@ -163,16 +165,19 @@ describe('adversarial / auth-refresh', () => {
           })
         );
         queueMatchedHandler(
-          (config) => config.url === path && !!(config as any).__authRetried,
-          async (config) => ({
-            status: 200,
-            data: {
-              ok: true,
-              path: config.url,
-              auth: getHeader(config.headers, 'Authorization'),
-            },
-            config,
-          })
+          (config) => config.url === path && pathAttempt === 1,
+          async (config) => {
+            pathAttempt += 1;
+            return {
+              status: 200,
+              data: {
+                ok: true,
+                path: config.url,
+                auth: getHeader(config.headers, 'Authorization'),
+              },
+              config,
+            };
+          }
         );
 
         await expect(http.get(path)).resolves.toMatchObject({

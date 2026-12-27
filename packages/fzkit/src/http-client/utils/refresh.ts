@@ -10,7 +10,6 @@ import {
   DEFAULT_RETRY_BASE_DELAY_MS,
   DEFAULT_RETRY_DELAY_CAP,
 } from '../constants';
-import type { InternalAxiosRequestState } from '../types/common';
 import type { RetryPolicy } from '../types/http-client-options';
 
 /**
@@ -108,7 +107,7 @@ export const shouldSkipRefreshUrl = (
 
 export const shouldSkipRefresh = (
   skipRefreshUrls: string[],
-  config?: InternalAxiosRequestConfig & InternalAxiosRequestState
+  config?: InternalAxiosRequestConfig
 ): boolean => {
   if (!config || skipRefreshUrls.length === 0) return false;
   const { url, baseURL, allowAbsoluteUrls } = config;

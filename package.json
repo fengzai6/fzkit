@@ -17,6 +17,7 @@
     "type-check": "yarn workspaces foreach -Apt run type-check"
   },
   "devDependencies": {
+    "oxlint": "1.99.0",
     "prettier": "^3.9.5",
     "typescript": "6.0.3"
   }

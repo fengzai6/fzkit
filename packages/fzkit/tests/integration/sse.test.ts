@@ -1,6 +1,6 @@
 import { createCredential } from '../../src/session';
 import { describe, expect, it, vi } from 'vitest';
-import { createHttpClient } from '../../src';
+import { createHttpClient } from '../../src/http-client';
 import type { SseSubscription } from '../../src/http-client';
 import { createSseClient } from '../../src/http-client/sse/create-sse-client';
 import {

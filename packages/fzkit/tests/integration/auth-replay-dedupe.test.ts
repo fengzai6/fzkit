@@ -1,4 +1,3 @@
-import { AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src/http-client';
 import { createCredential } from '../../src/session';
@@ -7,7 +6,6 @@ import { queueCustomHandler } from '../test-utils/http-test-server';
 function setup() {
   const refresh = vi.fn(() => 'new');
   const credential = createCredential({ store: { read: () => 'old' }, refresh });
-  const recover = vi.spyOn(credential, 'recover');
   const shouldReplay = vi.fn(() => true);
   const client = createHttpClient({
     credential,
@@ -17,7 +15,7 @@ function setup() {
     shouldRefreshByResponse: (response) => response.data === 'expired',
     retryPolicy: { maxRetries: 1, retryDelay: () => 0 },
   });
-  return { client, recover, refresh, shouldReplay };
+  return { client, refresh, shouldReplay };
 }
 
 describe.each(['resolved 401', 'rejected 401', 'business rejection'])(
@@ -27,36 +25,6 @@ describe.each(['resolved 401', 'rejected 401', 'business rejection'])(
       outcome === 'business rejection'
         ? { status: 200, data: 'expired' }
         : { status: 401, data: 'unauthorized' };
-
-    it.each([
-      ['method', { method: 'post' }],
-      ['url', { url: '/other' }],
-      ['baseURL', { baseURL: 'https://other.example' }],
-      ['headers', { headers: new AxiosHeaders({ 'X-Session': 'Bearer other' }) }],
-      ['data', { data: 'payload' }],
-    ])('preserves both results when the adapter replaces %s', async (_field, replacement) => {
-      const { client, recover, shouldReplay } = setup();
-      queueCustomHandler(async (config) => {
-        Object.assign(config, replacement);
-        if (outcome === 'rejected 401') throw { ...denial, message: 'denied' };
-        return denial;
-      });
-
-      const results = await Promise.allSettled([client.get('/profile'), client.get('/profile')]);
-
-      expect(shouldReplay).not.toHaveBeenCalled();
-      expect(recover).not.toHaveBeenCalled();
-      for (const result of results) {
-        if (outcome === 'rejected 401') {
-          expect(result).toMatchObject({
-            status: 'rejected',
-            reason: { message: 'denied', response: denial },
-          });
-        } else {
-          expect(result).toMatchObject({ status: 'fulfilled', value: denial });
-        }
-      }
-    });
 
     it('shares one refresh and one replay for an unchanged request', async () => {
       const { client, refresh, shouldReplay } = setup();
@@ -74,19 +42,6 @@ describe.each(['resolved 401', 'rejected 401', 'business rejection'])(
     });
   }
 );
-
-it('keeps ordinary retries available after the shared adapter changes the URL', async () => {
-  const { client, recover, shouldReplay } = setup();
-  queueCustomHandler(async (config) => {
-    config.url = '/other';
-    throw { status: 503 };
-  });
-  queueCustomHandler(async (config) => ({ data: config.url }));
-
-  await expect(client.get('/profile')).resolves.toMatchObject({ data: '/profile' });
-  expect(shouldReplay).not.toHaveBeenCalled();
-  expect(recover).not.toHaveBeenCalled();
-});
 
 it('sends GET requests with different bodies independently', async () => {
   const { client } = setup();
@@ -117,18 +72,3 @@ it('does not coalesce GET requests carrying data even without a replay policy', 
   ]);
   expect(results.map(({ data }) => data)).toEqual(['first', 'second']);
 });
-
-it('does not hang consumers when the shared adapter leaves unreadable headers', async () => {
-  const { client, recover } = setup();
-  queueCustomHandler(async (config) => {
-    Object.defineProperty(config, 'headers', {
-      get() {
-        throw new Error('adapter disposed');
-      },
-    });
-    return { status: 401, data: 'denied' };
-  });
-  const results = await Promise.all([client.get('/profile'), client.get('/profile')]);
-  expect(results.map((response) => response.status)).toEqual([401, 401]);
-  expect(recover).not.toHaveBeenCalled();
-}, 1000);

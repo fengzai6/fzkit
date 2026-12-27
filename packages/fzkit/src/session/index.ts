@@ -1,12 +1,28 @@
-import {
-  checkCredentialActive,
-  readWithRefreshHandler,
-  type RefreshFailureHandler,
-} from './credential-read';
-
 type Awaitable<T> = T | Promise<T>;
 
 export type CredentialToken = string | { token: string; expiresAt?: Date | string | number };
+
+export type CredentialErrorCode =
+  'cleared' | 'recursive' | 'foreign-snapshot' | 'expired' | 'refresh-failed';
+
+export class CredentialError extends Error {
+  readonly code: CredentialErrorCode;
+
+  constructor(code: CredentialErrorCode, message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'CredentialError';
+    this.code = code;
+  }
+}
+
+export function isCredentialError(
+  error: unknown,
+  code?: CredentialErrorCode | readonly CredentialErrorCode[]
+): error is CredentialError {
+  if (!(error instanceof CredentialError)) return false;
+  if (code === undefined) return true;
+  return Array.isArray(code) ? code.includes(error.code) : error.code === code;
+}
 
 export interface CredentialStore<T> {
   read: () => Awaitable<T | null>;
@@ -21,6 +37,10 @@ export interface CredentialSnapshot {
 }
 
 export interface Credential {
+  /** 当前凭据实例是否仍活跃；调用 clear() 后立即变为 false。 */
+  readonly active: boolean;
+  /** 已清理或递归刷新时抛出 CredentialError。 */
+  assertActive(): void;
   /** 首次读取存储，后续复用内存快照，已知过期时参与刷新。 */
   getCredential(): Promise<CredentialSnapshot>;
   /** 传回该实例签发的原始快照，不要复制或序列化。 */
@@ -89,13 +109,17 @@ const project = (value: unknown) => {
   return { token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Infinity };
 };
 
+const toCredentialError = (code: CredentialErrorCode, fallback: string, error: unknown) => {
+  if (isCredentialError(error, code)) return error;
+  return new CredentialError(code, error instanceof Error ? error.message : fallback, {
+    cause: error,
+  });
+};
+
 /** 每次登录创建新实例。首次按需读取，后续由刷新结果更新内存及可选的外部存储。 */
 export const createCredential = <T = CredentialToken>(
   options: CredentialOptions<T>
 ): Credential => {
-  if ('getToken' in options || 'setToken' in options || 'clearToken' in options) {
-    throw new TypeError('Use store.read and store.write instead of legacy token callbacks');
-  }
   if (typeof options.refresh !== 'function') throw new TypeError('A refresh callback is required');
   if (options.cookie) {
     if (options.store || options.resolve || options.refreshBufferMs !== undefined) {
@@ -119,13 +143,13 @@ export const createCredential = <T = CredentialToken>(
   let clearing: Promise<void> | undefined;
   let invokingRefresh = false;
 
-  const checkActive = () => {
-    if (clearing) throw new Error('Credential cleared');
-    if (invokingRefresh) throw new Error('Recursive credential refresh');
+  const assertActive = () => {
+    if (clearing) throw new CredentialError('cleared', 'Credential cleared');
+    if (invokingRefresh) throw new CredentialError('recursive', 'Recursive credential refresh');
   };
 
   const publish = ({ token, expiresAt }: ReturnType<typeof project>, version: number) => {
-    checkActive();
+    assertActive();
     const threshold = expiresAt - windowMs;
     // 新值本身已落入窗口时，本轮只按实际过期时间续期，避免连续读取不断刷新。
     const now = Date.now();
@@ -152,13 +176,13 @@ export const createCredential = <T = CredentialToken>(
     }));
 
   const expire = async (error: unknown): Promise<never> => {
-    checkActive();
+    assertActive();
     try {
       await clear();
     } finally {
       await options.onExpired?.();
     }
-    throw error;
+    throw toCredentialError('expired', 'Credential expired', error);
   };
 
   const invokeRefresh = () => {
@@ -172,21 +196,33 @@ export const createCredential = <T = CredentialToken>(
   };
 
   const renew = async () => {
-    checkActive();
+    assertActive();
     let value: T | null;
     try {
       value = await invokeRefresh();
     } catch (error) {
       if (options.isExpired?.(error)) return expire(error);
-      throw error;
+      if (isCredentialError(error)) throw error;
+      throw toCredentialError('refresh-failed', 'Credential refresh failed', error);
     }
-    checkActive();
-    const projected = resolve(value);
-    checkActive();
+    assertActive();
+    let projected: ReturnType<typeof project>;
+    try {
+      projected = resolve(value);
+    } catch (error) {
+      if (isCredentialError(error)) throw error;
+      throw toCredentialError('refresh-failed', 'Credential refresh failed', error);
+    }
+    assertActive();
     if (!options.cookie) {
-      if (!projected.token) return expire(new Error('Credential expired'));
+      if (!projected.token) return expire(new CredentialError('expired', 'Credential expired'));
       if (options.store.write) {
-        writing = Promise.resolve(options.store.write(value));
+        writing = Promise.resolve()
+          .then(() => options.store.write!(value))
+          .catch((error) => {
+            if (isCredentialError(error)) throw error;
+            throw toCredentialError('refresh-failed', 'Credential refresh failed', error);
+          });
         try {
           await writing;
         } finally {
@@ -198,7 +234,7 @@ export const createCredential = <T = CredentialToken>(
   };
 
   const refresh = async () => {
-    checkActive();
+    assertActive();
     return (refreshing ??= Promise.resolve()
       .then(renew)
       .finally(() => {
@@ -208,33 +244,35 @@ export const createCredential = <T = CredentialToken>(
 
   const load = async () => {
     const value = options.cookie ? null : await options.store.read();
-    checkActive();
+    assertActive();
     return current ?? publish(resolve(value), 0);
   };
 
-  const getCredential = async (onRefreshFailure?: RefreshFailureHandler) => {
-    checkActive();
+  const getCredential = async () => {
+    assertActive();
     if (!current && !refreshing) {
       await (loading ??= load().finally(() => {
         loading = undefined;
       }));
-      checkActive();
+      assertActive();
     }
     if (!refreshing && current && Date.now() < refreshAt) return current;
-    const pending = refreshing ?? refresh();
-    return onRefreshFailure ? pending.catch(onRefreshFailure) : pending;
+    return refreshing ?? refresh();
   };
 
   return {
+    get active() {
+      return !clearing;
+    },
+    assertActive,
     clear,
     refresh,
-    getCredential: Object.assign(() => getCredential(), {
-      [readWithRefreshHandler]: getCredential,
-      [checkCredentialActive]: checkActive,
-    }),
+    getCredential,
     async recover(rejected) {
-      checkActive();
-      if (!issued.has(rejected)) throw new Error('Foreign credential snapshot');
+      assertActive();
+      if (!issued.has(rejected)) {
+        throw new CredentialError('foreign-snapshot', 'Foreign credential snapshot');
+      }
       return rejected === current ? refresh() : getCredential();
     },
   };

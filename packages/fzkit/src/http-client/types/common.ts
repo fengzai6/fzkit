@@ -1,28 +1,13 @@
 import type { AxiosResponse } from 'axios';
-import type { CredentialSnapshot } from '../../session';
 
 /**
- * 请求内部状态（仅工厂内部使用，业务侧请勿写入）。
+ * 传输层传给纯 dedupe 适配器的上下文快照，避免向 AxiosRequestConfig 写入私有字段。
  *
  * @internal
  */
-export interface InternalAxiosRequestState {
-  __authRetried?: boolean;
-  /** 仅供下一次重放注入，不作为 recover 的输入（Axios 会复制配置）。 */
-  __credentialReplay?: CredentialSnapshot;
-  /** 通用重试计数 */
-  __retryCount?: number;
-  __tokenInjected?: boolean;
-  /**
-   * 默认 dedupe key 使用的鉴权指纹。
-   * 在 headers 准备完成后写入，隔离不同身份的 in-flight GET。
-   */
-  __dedupeAuthFingerprint?: string;
-  /**
-   * 内部快照：headersProvider 本次返回值。
-   * 仅用于 dedupe key，不含调用方显式 headers / 工厂 token 注入。
-   */
-  __dedupeProviderHeaders?: Record<string, string> | null;
+export interface DedupeContext {
+  authFingerprint: string;
+  providerHeaders: Record<string, string> | null;
 }
 
 /**

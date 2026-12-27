@@ -144,9 +144,7 @@ describe('release hardening / http-client', () => {
       );
     }
     queueMatchedHandler(
-      (config) =>
-        String(config.baseURL) === '/service-c' &&
-        !(config as { __authRetried?: boolean }).__authRetried,
+      (config) => String(config.baseURL) === '/service-c' && cHits === 0,
       async (config) => {
         cHits += 1;
         cAuths.push(getHeader(config.headers, 'Authorization') ?? '');
@@ -155,9 +153,7 @@ describe('release hardening / http-client', () => {
       }
     );
     queueMatchedHandler(
-      (config) =>
-        String(config.baseURL) === '/service-c' &&
-        !!(config as { __authRetried?: boolean }).__authRetried,
+      (config) => String(config.baseURL) === '/service-c' && cHits === 1,
       async (config) => {
         cHits += 1;
         cAuths.push(getHeader(config.headers, 'Authorization') ?? '');
@@ -261,9 +257,7 @@ describe('release hardening / http-client', () => {
     }
 
     queueMatchedHandler(
-      (config) =>
-        String(config.baseURL) === '/service-c' &&
-        !(config as { __authRetried?: boolean }).__authRetried,
+      (config) => String(config.baseURL) === '/service-c' && cHits === 0,
       async (config) => {
         cHits += 1;
         cAuths.push(getHeader(config.headers, 'Authorization') ?? '');
@@ -272,9 +266,7 @@ describe('release hardening / http-client', () => {
       }
     );
     queueMatchedHandler(
-      (config) =>
-        String(config.baseURL) === '/service-c' &&
-        !!(config as { __authRetried?: boolean }).__authRetried,
+      (config) => String(config.baseURL) === '/service-c' && cHits === 1,
       async (config) => {
         cHits += 1;
         cAuths.push(getHeader(config.headers, 'Authorization') ?? '');

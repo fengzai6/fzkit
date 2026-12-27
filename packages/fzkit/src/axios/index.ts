@@ -1,92 +1,67 @@
-import axios, { AxiosHeaders, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
+import axios, {
+  type AxiosAdapter,
+  type AxiosInstance,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from 'axios';
 import type { Credential } from '../session';
-import { assertCredentialActive } from '../session/credential-read';
+import { DEFAULT_AUTH_HEADER, DEFAULT_UNAUTHORIZED_STATUS_CODE } from '../http-client/constants';
 import type { AuthReplayPolicy } from '../http-client/types/http-client-options';
-import { allowsAuthReplay, canReplay, createReplaySender } from '../http-client/utils/can-replay';
 import { resolveAdapter } from '../http-client/utils/resolve-adapter';
+import { executeWithTransportCoordinator } from '../http-client/utils/transport-coordinator';
 
 export type { AuthReplayPolicy };
 
-function matchesService(baseURL: string | undefined, request: InternalAxiosRequestConfig) {
-  try {
-    // 不重复执行 paramsSerializer；仅判断 Axios 拼接后的服务地址。
-    const address = {
-      baseURL: request.baseURL ?? '',
-      url: request.url,
-      params: null,
-      allowAbsoluteUrls: request.allowAbsoluteUrls,
-    };
-    const uri = axios.getUri(address);
-    const page = globalThis.location?.href;
-    const base = globalThis.document?.baseURI ?? page;
-    if (!page && !/^https?:\/\//i.test(baseURL ?? '')) {
-      // 无页面来源的环境只允许相对路径，绝对地址须显式配置实例 baseURL。
-      return !/^(?:[a-z][a-z\d+.\-]*:|[\\/]{2})/i.test(uri.trim().replace(/[\t\n\r]/g, ''));
-    }
-    const trusted = new URL(baseURL || page || '', page);
-    const target = new URL(uri, base);
-    return (
-      /^https?:$/.test(target.protocol) &&
-      trusted.origin === target.origin &&
-      !target.username &&
-      !target.password
-    );
-  } catch {
-    return false;
-  }
-}
-
-function checkCanceled(config: InternalAxiosRequestConfig) {
-  config.cancelToken?.throwIfRequested();
-  if (config.signal?.aborted) throw new axios.CanceledError('canceled', config);
+export interface AttachAxiosSessionOptions {
+  /** access token 注入的请求头名称。默认 `Authorization`。 */
+  accessTokenHeaderName?: string;
+  /** access token 前缀。默认 `Bearer`；为空串时发送裸 token。 */
+  accessTokenPrefix?: string;
+  /** 触发鉴权恢复的 HTTP 状态码。默认 `401`。 */
+  unauthorizedStatusCode?: number;
+  /** 命中后跳过响应鉴权恢复的路径前缀列表。 */
+  skipRefreshUrls?: string[];
+  /** 客户端级鉴权重放策略。 */
+  authReplayPolicy?: AuthReplayPolicy;
+  /** 通过业务成功响应判断是否需要刷新凭据并重放。 */
+  shouldRefreshByResponse?: (response: AxiosResponse<unknown>) => boolean;
 }
 
 /** 绑定到可信服务专用实例。刷新请求应使用未绑定该凭据的实例。 */
 export function attachAxiosSession(
   instance: AxiosInstance,
   credential: Credential,
-  { authReplayPolicy }: { authReplayPolicy?: AuthReplayPolicy } = {}
+  options: AttachAxiosSessionOptions = {}
 ): () => void {
   const baseURL = instance.defaults.baseURL;
-  const id = instance.interceptors.request.use((config) => {
+  const wrappedAdapters = new WeakSet<AxiosAdapter>();
+
+  const coordinatorOptions = {
+    baseURL,
+    credential,
+    authReplayPolicy: options.authReplayPolicy,
+    accessTokenHeaderName: options.accessTokenHeaderName ?? DEFAULT_AUTH_HEADER.name,
+    accessTokenPrefix: options.accessTokenPrefix ?? DEFAULT_AUTH_HEADER.prefix,
+    unauthorizedStatusCode: options.unauthorizedStatusCode ?? DEFAULT_UNAUTHORIZED_STATUS_CODE,
+    skipRefreshUrls: options.skipRefreshUrls ?? [],
+    shouldRefreshByResponse: options.shouldRefreshByResponse,
+  };
+
+  const id = instance.interceptors.request.use((config: InternalAxiosRequestConfig) => {
     const original = config.adapter ?? axios.defaults.adapter;
-    // 在业务拦截器和 transformRequest 之后处理授权，重放时不重复执行转换和拦截器。
-    config.adapter = async (request) => {
+    if (typeof original === 'function' && wrappedAdapters.has(original)) {
+      return config;
+    }
+    // 在业务拦截器和 transformRequest 之后进入协调层，重放时不重复执行转换和拦截器。
+    const coordinated: AxiosAdapter = (request) => {
       request.adapter = original;
       const send = resolveAdapter(original, request);
-      if (request.auth || request.headers.has('Authorization') || !matchesService(baseURL, request))
-        return send(request);
-
-      const snapshot = await credential.getCredential();
-      checkCanceled(request);
-      if (snapshot.token) request.headers.set('Authorization', `Bearer ${snapshot.token}`);
-      if (!canReplay(request, authReplayPolicy)) return send(request);
-      const { dispatch, unchanged } = createReplaySender(send, request, 'Authorization');
-      let response;
-      let failure;
-      try {
-        response = await dispatch(request);
-        if (response.status !== 401) return response;
-      } catch (error) {
-        if (!axios.isAxiosError(error) || error.response?.status !== 401) throw error;
-        response = error.response;
-        failure = error;
-      }
-
-      if (!unchanged() || !allowsAuthReplay(request, response, authReplayPolicy)) {
-        if (failure) throw failure;
-        return response;
-      }
-      checkCanceled(request);
-      const next = await credential.recover(snapshot);
-      checkCanceled(request);
-      assertCredentialActive(credential);
-      if (!unchanged()) throw new axios.CanceledError('Request changed during recovery', request);
-      request.headers = AxiosHeaders.from(request.headers);
-      if (next.token) request.headers.set('Authorization', `Bearer ${next.token}`);
-      else request.headers.delete('Authorization');
-      return dispatch(request);
+      return executeWithTransportCoordinator(request, coordinatorOptions, (nextRequest) =>
+        send(nextRequest)
+      );
     };
+    wrappedAdapters.add(coordinated);
+    config.adapter = coordinated;
     return config;
   });
 

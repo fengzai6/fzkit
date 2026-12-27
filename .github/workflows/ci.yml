@@ -9,17 +9,25 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['20', '24']
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '24'
+          node-version: ${{ matrix.node-version }}
           package-manager-cache: false
 
       - run: corepack enable
       - run: yarn install --immutable
+      - run: yarn format:check
+      - run: yarn lint
       - run: yarn type-check
       - run: yarn test
       - run: yarn build
       - run: yarn workspace fzkit check:package
+      - if: matrix.node-version == '20'
+        run: yarn workspace fzkit check:compat

@@ -4,9 +4,19 @@
 
 ## 快速开始
 
-本文以 `fzkit@0.4.0` 为基础，`authReplayPolicy` 尚未发布。正在使用 `0.3.1` 或更早版本的项目请先看[迁移指南](#从-02x--03x-迁移)。
+本文以当前源码（`[Unreleased]`）为准。运行环境要求 **Node.js >= 20**（或现代浏览器）。正在使用 `0.3.x` / `0.4.x` 版本的项目请先查看[迁移指南](#从-02x--03x-迁移)。
 
-只用 `fzkit/session` 或 `fzkit/sse` 时安装 `fzkit` 即可。根入口、`fzkit/http-client` 和 `fzkit/axios` 需要另装 `axios@^1.7.0`。
+包提供 5 个入口：
+
+| 入口                | 内容                                                                                   | Axios 依赖           |
+| ------------------- | -------------------------------------------------------------------------------------- | -------------------- |
+| `fzkit`             | 聚合导出 `fzkit/session` + `fzkit/sse`（会话协调与独立 SSE）                           | 无                   |
+| `fzkit/session`     | `createCredential`、`createSession`、`CredentialError`、`isCredentialError` 与全部类型 | 无                   |
+| `fzkit/sse`         | `createSseClient`、`SseError` 与全部类型                                               | 无                   |
+| `fzkit/axios`       | `attachAxiosSession`、`AttachAxiosSessionOptions`、`AuthReplayPolicy`                  | `peer: axios@^1.7.0` |
+| `fzkit/http-client` | `createHttpClient`、全部 HTTP 配置/实例类型与 `SseError`                               | `peer: axios@^1.7.0` |
+
+只用 `fzkit`、`fzkit/session` 或 `fzkit/sse` 时无需安装 `axios`；使用 `fzkit/axios` 或 `fzkit/http-client` 时请另装 `axios@^1.7.0`。
 
 ```ts
 import { createCredential, createSession } from 'fzkit/session';
@@ -63,7 +73,9 @@ const store: CredentialStore<ILogin> = {
 - `store.read()` 在首次需要凭据时读取，之后复用内存快照。初始值 `null` 表示没有 token，不会立即触发刷新。先完成登录或存储恢复，再创建实例。
 - `refresh()` 回调只返回新值，不直接写入登录状态。库先调用同步的 `resolve`，再把完整原值交给 `store.write`，写入成功才发布新快照。省略 `write` 时只更新内存，应用自行清理外部存储。
 - 字符串或 `{ token: string, expiresAt?: number | Date | string }` 可省略 `resolve`。自定义对象必须提供映射。快照只含 `token`、`version`，不包含业务对象。
-- `refresh` 返回 `null` 或空 token 表示确认失效。抛出的错误默认透传；仅在 `isExpired(error)` 返回 `true` 时认定失效。确认失效会清理并通知 `onExpired()` 一次；主动退出不通知。映射和写入异常不交给 `isExpired`。
+- `refresh` 返回 `null` 或空 token 表示确认失效。抛出的错误默认透传为 `CredentialError`（`code: 'refresh-failed'`，原始错误挂在 `.cause`）；仅在 `isExpired(error)` 返回 `true` 时清理并通知 `onExpired()` 一次（`code: 'expired'`）。主动退出不通知。映射和写入异常不交给 `isExpired`，同样以 `CredentialError('refresh-failed')` 抛出。
+- `Credential` 公开只读状态 `active` 与断言方法 `assertActive()`（清理或递归刷新时分别抛出 `CredentialError('cleared' | 'recursive')`）。所有内置协议适配器只依赖公开契约，不包含内部 `Symbol.for` 通道；使用装饰器或 `Proxy` 包装 `Credential` 时行为 100% 一致。可使用 `isCredentialError(error, code?)` 判定结构化错误。
+- `store.read()` 失败原样抛出，不包装为 `CredentialError`，在 `createHttpClient` 中归类为 `onError(..., { type: 'request' })`。
 
 ### 何时续期
 
@@ -120,17 +132,31 @@ async function onAuthRequired() {
 
 ## HTTP 与 Axios
 
-`createHttpClient` 从 `fzkit` 或 `fzkit/http-client` 导入。返回 Axios 实例和 `http.sse()`；已有 Axios 实例也可以直接挂载凭据：
+`createHttpClient` 从 `fzkit/http-client` 导入（根入口 `fzkit` 为零 Axios 依赖，仅导出 `session` 与 `sse`）。返回 Axios 实例和 `http.sse()`；已有 Axios 实例也可以通过 `fzkit/axios` 直接挂载凭据：
 
 ```ts
 import axios from 'axios';
-import { attachAxiosSession } from 'fzkit/axios';
+import { attachAxiosSession, type AttachAxiosSessionOptions } from 'fzkit/axios';
 
 const instance = axios.create({ baseURL: '/api' });
-const detach = attachAxiosSession(instance, platform);
+const options: AttachAxiosSessionOptions = {
+  accessTokenHeaderName: 'Authorization',
+  accessTokenPrefix: 'Bearer',
+  unauthorizedStatusCode: 401,
+  skipRefreshUrls: ['/auth'],
+  authReplayPolicy: { methods: ['GET', 'HEAD', 'OPTIONS'] },
+  // 可选：通过业务成功响应判定是否需要刷新凭据
+  shouldRefreshByResponse: (response) => (response.data as { code?: number })?.code === 40101,
+};
+const detach = attachAxiosSession(instance, platform, options);
 ```
 
-停用时调用 `detach()`。只绑定可信服务专用实例，挂载适配器限定为 `baseURL` 所在源，无 `baseURL` 时浏览器限同源，Node 绝对地址需先配置实例 `baseURL`。`createHttpClient` 和 SSE 只用于可信地址，不把外部输入直接作为请求 URL。
+停用时调用 `detach()`。只绑定可信服务专用实例。`createHttpClient` 与 `attachAxiosSession` 共享同一套传输协调核心：
+
+- **统一管线**：鉴权注入、动态头刷新、鉴权重放与通用重试均位于用户 request 拦截器与 `transformRequest` 之后、纯 `dedupe` 与底层 adapter 之前。无论是否配置 `authReplayPolicy`，用户 request/response 拦截器（如 `res => res.data`）与 `transformRequest` 均严格只执行一次。
+- **统一同源边界**：两个 HTTP 入口默认只对与实例 `baseURL` 同源（无页面环境仅允许相对路径）且不含 `user:pass@` 的请求注入主会话凭据。
+- **单次响应转换**：配置 `shouldRefreshByResponse` 或 `retryPolicy`（或候选鉴权拒绝响应进入重放判定）时，协调层执行单次 `transformResponse` 并屏蔽 Axios 二次转换，保证业务回调拿到已解析数据。
+- **可取消退避与不可重放体保护**：`retryDelay` 等待期间响应 `signal` / `cancelToken` 立即中断；通用重试与鉴权重放均拒绝重放不可重用请求体（如一次性流）。单条请求内鉴权恢复最多 1 次，独立于 `retryPolicy.maxRetries` 计数。
 
 ### 鉴权失败后重放 HTTP 请求
 
@@ -156,9 +182,9 @@ await http.post('/payment', payment);
 - `methods` 列表**替换**默认范围，不区分大小写；`[]` 禁用鉴权重放。显式列表与 `'all'` 均允许所选方法携带可重发的请求体。
 - `shouldReplay` 只在候选请求遇到鉴权拒绝时同步调用一次，只能缩小范围。配置后必须明确返回 `true` 才恢复。返回 `false` 不调用 `recover`，保留原响应或错误，工厂继续处理业务响应。抛错会停止恢复并向调用方传播，工厂的 `onError` 按 `request` 通知一次。
 - 按 Axios 转换后的请求体判断：字符串（含已序列化 JSON）、ArrayBuffer 及其视图、Blob/File 和标准 FormData 可以重发。一次性流、流式 multipart 和未知类型不重发。库不复制整个上传内容，**请求完成前不要修改表单、缓冲区或查询参数**。
-- 显式配置策略后，读写请求的鉴权重放都不重复执行业务请求拦截器和 `transformRequest`。两个入口会复用首次发送时 `paramsSerializer.serialize` 生成的查询串。若发现查询参数在响应返回前被改写，保留原结果；恢复期间发现变化则取消重放。未配置策略时，工厂的安全读请求仍经过原拦截器链。
-- URL 自带用户名或密码时，不使用主会话恢复。对于 `responseType: 'stream'`，决定恢复后会释放首次拒绝响应的流；策略否决时仍由调用方处理原响应流。
-- 挂载模式识别 401。工厂还支持下表的自定义鉴权状态、业务失效信号和跳过路径。鉴权拒绝不转交通用 `retryPolicy`。本策略不影响发送前续期、网络或 5xx 重试、SSE 和 WebSocket。
+- 鉴权恢复重放和通用重试都不重复执行用户 request/response 拦截器和 `transformRequest`。两个入口会复用首次发送时 `paramsSerializer.serialize` 生成的查询串。若发现查询参数在响应返回前被改写，保留原结果；恢复期间发现变化则取消重放。
+- URL 自带用户名或密码、或与实例 `baseURL` 非同源时，不使用主会话注入或恢复。对于 `responseType: 'stream'`，决定恢复后会释放首次拒绝响应的流；策略否决时仍由调用方处理原响应流。
+- 两个入口均支持 `accessTokenHeaderName`、`accessTokenPrefix`、`unauthorizedStatusCode`、`skipRefreshUrls`、`authReplayPolicy` 与 `shouldRefreshByResponse`。鉴权拒绝不转交通用 `retryPolicy`。本策略不影响发送前续期、网络或 5xx 重试、SSE 和 WebSocket。
 
 **固定业务身份，单独更新追踪头。** 工厂重放时会再次调用 `headersProvider`。不要在其中根据当前页面状态生成租户标识或重新生成幂等键，否则同一笔操作可能落到其他租户或失去去重保障。把这些值固定在首次请求中，动态头不要覆盖同名字段：
 
@@ -258,9 +284,9 @@ const http = createHttpClient({
 | `onBusinessResponse` | 成功响应拦截：`void` 继续，`Error` / throw 失败，完整 `AxiosResponse` 替换响应 |
 | `onError`            | 请求失败 / 刷新失败钩子，可替换错误；`return Error` 与 `throw` 都会进入该钩子  |
 
-使用 `createCredential` 时，请求发送前等待续期失败和收到 401 后恢复失败，都会以 `context.type === 'refresh'` 通知 `onError`。多条请求共享一次失败的续期时，每条请求各通知一次。首次读取 `store.read()` 失败和业务请求本身失败则归为 `'request'`。
+使用 `createCredential` 时，请求发送前等待续期失败和收到 401 后恢复失败都会以 `CredentialError`（`code: 'refresh-failed' | 'expired'`，原始异常在 `.cause`）抛出，并以 `context.type === 'refresh'` 通知 `onError`。多条请求共享一次失败的续期时，每条请求各通知一次。首次读取 `store.read()` 失败和业务请求本身失败则归为 `'request'`。
 
-共享续期失败时，HTTP 为每条请求单独复制错误，保留取消标记、原型和标准错误属性。JavaScript 类的 `#` 私有字段无法复制；如需在 `onError` 中读取业务错误码，请使用公开数据属性，不要依赖访问私有字段的方法。
+共享续期失败时，HTTP 为每条请求单独复制错误（含 `CredentialError.cause` 中的 `AxiosError` 及其 `response.data`），保留取消标记、原型和标准错误属性。JavaScript 类的 `#` 私有字段无法复制；如需在 `onError` 中读取业务错误码，请使用公开数据属性，不要依赖访问私有字段的方法。
 
 ```ts
 const http = createHttpClient({
@@ -354,7 +380,7 @@ sub.lastEventId; // 最新确认游标，可持久化
 sub.close(); // 手动关闭：onClose 收到 'manual'，只触发一次
 ```
 
-- 支持 `GET`、`POST`、`params`（axios 序列化语义）和受控的 Fetch 字段；现代浏览器可直接使用，Node.js 18+ 内置 fetch 可直接使用，更早版本需注入兼容的 `fetch`。
+- 支持 `GET`、`POST`、`params`（axios 序列化语义）和受控的 Fetch 字段；现代浏览器和 Node.js 20+ 内置 fetch 可直接使用，更早运行环境需注入兼容的 `fetch`。
 - `body` 走 fetch 原生语义（字符串 / Blob 等，不经过 axios 转换链）；对象用 `json` 快捷选项自动序列化，显式 `body` 与 `content-type` 优先。
 - 订阅对象提供 `state`，可用于连接状态指示；在 `onRetry` 回调内调用 `close()` 可中止本次重连。
 - 每次建连从凭据实例获取快照，`http.sse()` 重新调用 `headersProvider`。仅 GET 可在建连鉴权失败时恢复一次；建流成功后复位。绑定凭据的 POST 默认不开启传输重连。

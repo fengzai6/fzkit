@@ -1,7 +1,7 @@
 import { createCredential } from '../../src/session';
 import axios, { AxiosError, type AxiosResponse } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { createHttpClient } from '../../src';
+import { createHttpClient } from '../../src/http-client';
 import {
   createRefreshAccessToken,
   createTokenStore,

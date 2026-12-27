@@ -48,16 +48,14 @@ describe('DedupeManager', () => {
 
     it('headersProvider 快照键顺序不同时 key 相同', () => {
       const manager = new DedupeManager();
-      const a = manager.getKey({
-        method: 'get',
-        url: '/profile',
-        __dedupeProviderHeaders: { 'x-tenant-id': 't1', 'x-region': 'cn' },
-      } as any);
-      const b = manager.getKey({
-        method: 'get',
-        url: '/profile',
-        __dedupeProviderHeaders: { 'x-region': 'cn', 'x-tenant-id': 't1' },
-      } as any);
+      const a = manager.getKey(
+        { method: 'get', url: '/profile' },
+        { authFingerprint: '__none__', providerHeaders: { 'x-tenant-id': 't1', 'x-region': 'cn' } }
+      );
+      const b = manager.getKey(
+        { method: 'get', url: '/profile' },
+        { authFingerprint: '__none__', providerHeaders: { 'x-region': 'cn', 'x-tenant-id': 't1' } }
+      );
       expect(a).toBe(b);
     });
 

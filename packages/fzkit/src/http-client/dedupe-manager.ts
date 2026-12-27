@@ -1,6 +1,6 @@
 import type { AxiosRequestConfig } from 'axios';
 import { DEDUPE_AUTH_FINGERPRINT } from './constants';
-import type { InternalAxiosRequestState } from './types/common';
+import type { DedupeContext } from './types/common';
 import { queryBrand } from './utils/replay-query';
 
 /**
@@ -11,7 +11,6 @@ import { queryBrand } from './utils/replay-query';
 export interface SharedPendingEntry<T = unknown> {
   /** 底层网络 Promise（结果会被各 consumer fork） */
   promise: Promise<T>;
-  replayGuard?: () => boolean;
   /** 内部 AbortController：仅在 refCount 归零或 shared timeout 时 abort */
   controller: AbortController;
   /** 仍在等待结果的消费者数量 */
@@ -38,25 +37,25 @@ export interface SharedPendingEntry<T = unknown> {
  */
 export class DedupeManager {
   private pending = new Map<string, SharedPendingEntry>();
-  private generateKey: (config: AxiosRequestConfig) => string;
+  private generateKey: (config: AxiosRequestConfig, context?: DedupeContext) => string;
 
   constructor(generateKey?: (config: AxiosRequestConfig) => string) {
-    this.generateKey = generateKey ?? this.defaultGenerateKey;
+    this.generateKey =
+      generateKey ?? ((config, context) => this.defaultGenerateKey(config, context));
   }
 
   /**
    * 默认的 key 生成器。
-   * 由 lower-case method + baseURL + url + 稳定序列化 params + headersProvider 快照 + 鉴权指纹组成。
+   * 由 lower-case method + baseURL + url + URL 解析选项 + 响应类型 + 稳定序列化 params + headersProvider 快照 + 鉴权指纹组成。
    */
-  private defaultGenerateKey(config: AxiosRequestConfig): string {
+  private defaultGenerateKey(config: AxiosRequestConfig, context?: DedupeContext): string {
     const method = (config.method ?? 'get').toLowerCase();
     const baseURL = config.baseURL ?? '';
     const url = config.url ?? '';
     const sortedParams = this.stableSerialize(config.params);
-    const state = config as AxiosRequestConfig & InternalAxiosRequestState;
-    const providerHeaders = this.stableSerialize(state.__dedupeProviderHeaders ?? null);
+    const providerHeaders = this.stableSerialize(context?.providerHeaders ?? null);
     // 鉴权指纹：隔离主会话 / 显式 token / 匿名 in-flight GET
-    const authFingerprint = state.__dedupeAuthFingerprint ?? DEDUPE_AUTH_FINGERPRINT.none;
+    const authFingerprint = context?.authFingerprint ?? DEDUPE_AUTH_FINGERPRINT.none;
     return JSON.stringify([
       method,
       baseURL,
@@ -160,10 +159,10 @@ export class DedupeManager {
   /**
    * 生成请求的唯一 key。
    */
-  getKey(config: AxiosRequestConfig): string {
-    const key = this.generateKey(config);
+  getKey(config: AxiosRequestConfig, context?: DedupeContext): string {
+    const key = this.generateKey(config, context);
     if (typeof key !== 'string' || key.trim() === '') {
-      return this.defaultGenerateKey(config);
+      return this.defaultGenerateKey(config, context);
     }
     return key;
   }

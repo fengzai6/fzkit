@@ -4,7 +4,18 @@ import * as httpClientEntry from '../src/http-client';
 import * as sseEntry from '../src/sse';
 import * as axiosEntry from '../src/axios';
 import * as sessionEntry from '../src/session';
-import type { AuthReplayPolicy as AxiosAuthReplayPolicy } from '../src/axios';
+import type {
+  AttachAxiosSessionOptions,
+  AuthReplayPolicy as AxiosAuthReplayPolicy,
+} from '../src/axios';
+import type {
+  Credential,
+  CredentialErrorCode,
+  CredentialOptions,
+  CredentialSnapshot,
+  CredentialStore,
+  CredentialToken,
+} from '../src';
 import type {
   AuthReplayPolicy,
   BusinessResponseResult,
@@ -25,6 +36,23 @@ import type {
 } from '../src/http-client';
 import type { CreateSseClientDependencies, SsePreparedRequest } from '../src/sse';
 
+type PublicRootTypes = [
+  Credential,
+  CredentialErrorCode,
+  CredentialOptions,
+  CredentialSnapshot,
+  CredentialStore<string>,
+  CredentialToken,
+  SseCloseReason,
+  SseError,
+  SseEvent,
+  SseOptions,
+  SseRetryInfo,
+  SseRetryReason,
+  SseState,
+  SseSubscription,
+];
+
 type PublicHttpClientTypes = [
   AuthReplayPolicy,
   BusinessResponseResult,
@@ -44,23 +72,46 @@ type PublicHttpClientTypes = [
   SseSubscription,
 ];
 
-const ROOT_RUNTIME_EXPORTS = ['createHttpClient'];
+const ROOT_RUNTIME_EXPORTS = [
+  'CredentialError',
+  'SseError',
+  'createCredential',
+  'createSession',
+  'createSseClient',
+  'isCredentialError',
+];
+const SESSION_RUNTIME_EXPORTS = [
+  'CredentialError',
+  'createCredential',
+  'createSession',
+  'isCredentialError',
+];
 const HTTP_CLIENT_RUNTIME_EXPORTS = ['SseError', 'createHttpClient'];
 const SSE_RUNTIME_EXPORTS = ['SseError', 'createSseClient'];
 
 type PublicSseTypes = [CreateSseClientDependencies, SsePreparedRequest];
 
 describe('public entries', () => {
-  it('preserves session and Axios public exports and their replay policy type', () => {
-    expect(Object.keys(sessionEntry).sort()).toEqual(['createCredential', 'createSession']);
+  it('preserves session and Axios public exports and their option types', () => {
+    expect(Object.keys(sessionEntry).sort()).toEqual(SESSION_RUNTIME_EXPORTS);
     expect(Object.keys(axiosEntry).sort()).toEqual(['attachAxiosSession']);
     const policy: AuthReplayPolicy = { methods: ['get'] };
     const adapterPolicy: AxiosAuthReplayPolicy = policy;
-    expect(adapterPolicy.methods).toEqual(['get']);
+    const attachOptions: AttachAxiosSessionOptions = {
+      accessTokenHeaderName: 'X-Token',
+      accessTokenPrefix: '',
+      unauthorizedStatusCode: 403,
+      skipRefreshUrls: ['/auth'],
+      authReplayPolicy: adapterPolicy,
+      shouldRefreshByResponse: () => false,
+    };
+    expect(attachOptions.authReplayPolicy?.methods).toEqual(['get']);
   });
 
-  it('根入口只公开 createHttpClient', () => {
+  it('根入口零 Axios 聚合导出 session 与 sse', () => {
     expect(Object.keys(rootEntry).sort()).toEqual(ROOT_RUNTIME_EXPORTS);
+    const rootTypes: PublicRootTypes | undefined = undefined;
+    expect(rootTypes).toBeUndefined();
   });
 
   it('http-client 子路径公开完整运行时 API', () => {

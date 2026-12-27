@@ -1,6 +1,5 @@
 import type { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { Credential } from '../../session';
-import type { LEGACY_HTTP_CLIENT_OPTIONS } from '../constants';
 import type { BusinessResponseResult, ErrorContext } from './common';
 import type { AxiosInstance } from 'axios';
 import type { SseOptions, SseSubscription } from '../sse/types';
@@ -41,8 +40,8 @@ export interface DedupePolicy {
    * 默认：`method:baseURL:url:stableParams:headersProviderSnapshot:authFingerprint`
    *
    * 默认实现纳入：
-   * - `headersProvider()` 返回值快照（`config.__dedupeProviderHeaders`，已剔除鉴权 header）
-   * - 鉴权指纹（`config.__dedupeAuthFingerprint`：bare token / `__empty__` / `__none__`）
+   * - `headersProvider()` 返回值快照（已剔除鉴权 header）
+   * - 鉴权指纹（bare token / `__empty__` / `__none__`）
    * 不纳入调用方 `config.headers` 原文。
    * params 稳定序列化支持 plain object / array / URLSearchParams / Date / Map / Set；
    * 循环引用会抛错，避免误合并。
@@ -82,9 +81,7 @@ export type AuthReplayPolicy = {
   shouldReplay?: (config: Readonly<AxiosRequestConfig>) => boolean;
 };
 
-export type HttpClientOptions = {
-  [Key in (typeof LEGACY_HTTP_CLIENT_OPTIONS)[number]]?: never;
-} & {
+export interface HttpClientOptions {
   axiosConfig?: AxiosRequestConfig;
   credential?: Credential;
   authReplayPolicy?: AuthReplayPolicy;
@@ -189,4 +186,4 @@ export type HttpClientOptions = {
     error: AxiosError | Error,
     context: ErrorContext
   ) => AxiosError | Error | void | Promise<AxiosError | Error | void>;
-};
+}

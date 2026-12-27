@@ -1,9 +1,20 @@
 import axios from 'axios';
-import { attachAxiosSession } from 'fzkit/axios';
-import { createCredential, type CredentialStore, type CredentialOptions } from 'fzkit/session';
-import { createSseClient, type SseSubscription } from 'fzkit/sse';
-import { createHttpClient } from 'fzkit';
 import {
+  createCredential,
+  createSession,
+  CredentialError,
+  isCredentialError,
+  createSseClient,
+  SseError,
+  type Credential,
+  type CredentialErrorCode,
+  type CredentialOptions,
+  type CredentialStore,
+  type SseSubscription,
+} from 'fzkit';
+import { attachAxiosSession, type AttachAxiosSessionOptions } from 'fzkit/axios';
+import {
+  createHttpClient,
   type AuthReplayPolicy,
   type BusinessResponseResult,
   type DedupePolicy,
@@ -28,18 +39,13 @@ type PublicHttpClientTypes = [
   RetryPolicy,
 ];
 
-const rootFactory: typeof createHttpClient = createHttpClient;
 const publicTypes: PublicHttpClientTypes | undefined = undefined;
-
-const instance: HttpClientInstance = createHttpClient({
-  axiosConfig: {},
-});
+const instance: HttpClientInstance = createHttpClient({ axiosConfig: {} });
 const requestConfig: FzkitAxiosRequestConfig = {
   url: '/x',
   dedupePolicy: { enabled: true },
 };
 
-void rootFactory;
 void publicTypes;
 void instance;
 void requestConfig;
@@ -54,22 +60,40 @@ const options: CredentialOptions<Login> = {
   resolve: (value) => ({ token: value.accessToken, expiresAt: value.expiresAt }),
   refreshBufferMs: 60_000,
 };
-const credential = createCredential({
+const credential: Credential = createCredential({
   store: { read, write: (value) => save(value) },
   refresh: read,
   resolve: (value) => ({ token: value.accessToken, expiresAt: value.expiresAt }),
 });
+const active: boolean = credential.active;
+credential.assertActive();
+const code: CredentialErrorCode = 'refresh-failed';
+const credError = new CredentialError(code, 'failed');
+if (isCredentialError(credError, code)) {
+  void credError.code;
+}
+void active;
 createCredential<Login>(options);
 createCredential({ cookie: true, refresh: async () => {} });
-const shared: HttpClientInstance = createHttpClient({ credential });
-const detach: () => void = attachAxiosSession(axios.create(), credential);
+const session = createSession({ credentials: { credential } });
+void session;
+
 const authReplayPolicy: AuthReplayPolicy = {
   methods: ['GET', 'POST'] as const,
   shouldReplay: ({ url }) => url === '/orders/search',
 };
+const attachOptions: AttachAxiosSessionOptions = {
+  accessTokenHeaderName: 'X-Session-Token',
+  accessTokenPrefix: '',
+  unauthorizedStatusCode: 403,
+  skipRefreshUrls: ['/auth'],
+  authReplayPolicy,
+  shouldRefreshByResponse: (response) => response.status === 200,
+};
+const shared: HttpClientInstance = createHttpClient({ credential });
+const detach: () => void = attachAxiosSession(axios.create(), credential, attachOptions);
 createHttpClient({ credential, authReplayPolicy });
 createHttpClient({ credential, authReplayPolicy: { methods: 'all' } });
-attachAxiosSession(axios.create(), credential, { authReplayPolicy });
 type RequestPolicyKey = Extract<keyof FzkitAxiosRequestConfig, 'authReplayPolicy'>;
 true satisfies [RequestPolicyKey] extends [never] ? true : false;
 const subscribe = createSseClient({ credential });
@@ -77,12 +101,9 @@ const stream: SseSubscription = subscribe('/events', { onMessage() {} });
 void shared;
 void detach;
 void stream;
+void SseError;
 
-const legacy = { axiosConfig: {}, getAccessToken: () => 'old' };
-const mixed = { credential, ...legacy };
 type MustReject<Options> = Options extends HttpClientOptions ? never : true;
-true satisfies MustReject<typeof legacy>;
-true satisfies MustReject<typeof mixed>;
 true satisfies MustReject<{ authReplayPolicy: { methods: 'post' } }>;
 true satisfies MustReject<{ authReplayPolicy: { shouldReplay: () => Promise<boolean> } }>;
 
@@ -94,27 +115,3 @@ createCredential<Login>({ ...options, refresh: () => 'token' });
 createCredential({ cookie: true, refresh: () => null, refreshBufferMs: 10 });
 // @ts-expect-error 传输快照不暴露业务字段
 void credential.getCredential().then((value) => value.account);
-// @ts-expect-error 旧凭据回调不再是公开配置
-createCredential({ getToken: () => 'token', refresh: () => 'new' });
-// @ts-expect-error 无凭据客户端也不接受旧配置
-createHttpClient({ axiosConfig: {}, getAccessToken: () => 'old' });
-// @ts-expect-error credential 模式拒绝旧鉴权配置
-createHttpClient({ credential, onAuthFailure: () => {} });
-// @ts-expect-error credential 模式拒绝旧鉴权配置
-createHttpClient({ credential, refreshBufferMs: 0 });
-// @ts-expect-error credential 模式拒绝旧鉴权配置
-createHttpClient({ credential, refreshFailureCodes: [401] });
-// @ts-expect-error credential 模式拒绝旧鉴权配置
-createHttpClient({ credential, isRefreshFailure: () => true });
-// @ts-expect-error credential 模式拒绝旧鉴权配置
-createHttpClient({ credential, errorMessages: {} });
-// @ts-expect-error credential 模式拒绝旧鉴权配置
-createHttpClient({ credential, getAccessToken: () => null });
-// @ts-expect-error credential 模式拒绝旧鉴权配置
-createHttpClient({ credential, refreshAccessToken: () => null });
-// @ts-expect-error credential 模式拒绝旧鉴权配置
-createHttpClient({ credential, refreshScopeKey: 'user' });
-// @ts-expect-error credential 模式拒绝旧鉴权配置
-createHttpClient({ credential, refreshCooldownMs: 0 });
-// @ts-expect-error credential 模式拒绝旧鉴权配置
-createHttpClient({ credential, refreshManager: {} });
