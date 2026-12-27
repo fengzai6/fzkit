@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { createCredential } from '../../src/session';
 import { describe, expect, it, vi } from 'vitest';
-import { createHttpClient } from '../../src';
+import { createHttpClient } from '../../src/http-client';
 import {
   createRefreshAccessToken,
   createTokenStore,
@@ -169,13 +169,16 @@ describe('createHttpClient edge cases', () => {
       expect(result.status).toBe('rejected');
       if (result.status !== 'rejected') continue;
       const reason = result.reason as {
-        isAxiosError?: boolean;
+        name?: string;
+        code?: string;
         message?: string;
-        response?: { status?: number };
+        cause?: { isAxiosError?: boolean; message?: string; response?: { status?: number } };
       };
-      expect(reason.isAxiosError).toBe(true);
+      expect(reason.name).toBe('CredentialError');
+      expect(reason.code).toBe('refresh-failed');
       expect(reason.message).toBe('refresh server error');
-      expect(reason.response?.status).toBe(500);
+      expect(reason.cause?.isAxiosError).toBe(true);
+      expect(reason.cause?.response?.status).toBe(500);
     }
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
     expect(tokenStore.getRefreshToken).toHaveBeenCalledTimes(1);
@@ -207,8 +210,10 @@ describe('createHttpClient edge cases', () => {
     });
 
     await expect(http.get('/profile')).rejects.toMatchObject({
-      response: { status: 403, data: { code: 1001002 } },
+      name: 'CredentialError',
+      code: 'expired',
       message: 'refresh forbidden',
+      cause: { response: { status: 403, data: { code: 1001002 } } },
     });
 
     expect(onExpired).toHaveBeenCalledTimes(1);

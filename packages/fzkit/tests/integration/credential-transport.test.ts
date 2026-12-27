@@ -1,5 +1,5 @@
 import { AxiosError } from 'axios';
-import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createHttpClient } from '../../src/http-client';
 import { createSseClient, type SseOptions } from '../../src/sse';
 import type { Credential } from '../../src/session';
@@ -11,6 +11,8 @@ function credentialFixture(cookie = false) {
   const original = { token: cookie ? null : 'initial', version: 0 };
   const updated = { token: cookie ? null : 'updated', version: 1 };
   const credential = {
+    active: true,
+    assertActive() {},
     getCredential: vi.fn(async () => original),
     recover: vi.fn<Credential['recover']>(async () => updated),
     refresh: async () => updated,
@@ -207,34 +209,6 @@ describe('credential transport', () => {
     expect(credential.recover).toHaveBeenCalledTimes(1);
   });
 
-  const legacyKeys = [
-    'getAccessToken',
-    'refreshAccessToken',
-    'refreshManager',
-    'refreshScopeKey',
-    'refreshCooldownMs',
-    'onAuthFailure',
-    'refreshBufferMs',
-    'refreshFailureCodes',
-    'isRefreshFailure',
-    'errorMessages',
-  ] as const;
-
-  it('excludes legacy options from the credential branch', () => {
-    type Options = NonNullable<Parameters<typeof createHttpClient>[0]>;
-    expectTypeOf<Options[(typeof legacyKeys)[number]]>().toEqualTypeOf<undefined>();
-  });
-
-  it.each(legacyKeys)('rejects defined legacy option %s with a credential', (key) => {
-    const { credential } = credentialFixture();
-    expect(() => createHttpClient({ credential, [key]: 0 })).toThrow(/legacy/);
-    expect(() => createHttpClient({ axiosConfig: {}, [key]: 0 })).toThrow(/legacy/);
-  });
-
-  it('rejects the old standalone SSE refresh pipeline', () => {
-    expect(() => createSseClient({ createAuthSession: vi.fn() } as never)).toThrow(/credential/i);
-  });
-
   it.each([429, 511])('stops static SSE POST on auth status %i', async (status) => {
     const http = createHttpClient({ unauthorizedStatusCode: status });
     const fetch = vi.fn(async () => new Response(null, { status }));
@@ -375,8 +349,19 @@ describe('credential transport', () => {
     });
     const httpTokens: unknown[] = [];
     const sseTokens: (string | null)[] = [];
+    let release!: () => void;
+    let bothStarted = 0;
+    const bothSent = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const waitBothSent = () => {
+      bothStarted += 1;
+      if (bothStarted === 2) release();
+      return bothSent;
+    };
     queueCustomHandler(async (config) => {
       httpTokens.push(config.headers.get('X-Token'));
+      await waitBothSent();
       throw { status: 401 };
     });
     queueCustomHandler(async (config) => {
@@ -388,7 +373,10 @@ describe('credential transport', () => {
       consume(http.sse, {
         fetch: async (_, init) => {
           sseTokens.push(new Headers(init?.headers).get('X-Token'));
-          if (sseTokens.length === 1) return new Response(null, { status: 401 });
+          if (sseTokens.length === 1) {
+            await waitBothSent();
+            return new Response(null, { status: 401 });
+          }
           return new Response('data: ok\n\n', { headers: { 'content-type': 'text/event-stream' } });
         },
       }),

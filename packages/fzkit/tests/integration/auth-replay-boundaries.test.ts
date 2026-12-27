@@ -30,7 +30,7 @@ describe('HTTP 工厂的重放边界', () => {
     expect(onResponse).toHaveBeenCalledOnce();
   });
 
-  it('未配置策略时保留原有 GET 拦截器行为', async () => {
+  it('未配置策略时安全 GET 重放也不重复执行用户请求拦截器', async () => {
     const { credential } = session();
     const client = createHttpClient({ credential });
     const beforeSend = vi.fn((config) => config);
@@ -38,7 +38,7 @@ describe('HTTP 工厂的重放边界', () => {
     queueAxiosError({ status: 401 });
     queueResponse({ status: 200, data: 'ok' });
     await client.get('/orders');
-    expect(beforeSend).toHaveBeenCalledTimes(2);
+    expect(beforeSend).toHaveBeenCalledTimes(1);
   });
 
   it('续期后等待动态头期间退出，不再发送写请求', async () => {

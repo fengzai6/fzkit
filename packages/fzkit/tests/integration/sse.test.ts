@@ -1,6 +1,6 @@
 import { createCredential } from '../../src/session';
 import { describe, expect, it, vi } from 'vitest';
-import { createHttpClient } from '../../src';
+import { createHttpClient } from '../../src/http-client';
 import type { SseSubscription } from '../../src/http-client';
 import { createSseClient } from '../../src/http-client/sse/create-sse-client';
 import {
@@ -51,7 +51,7 @@ describe('SSE subscription', () => {
       headers: { 'x-option': 'option', Authorization: 'caller' },
     });
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    const headers = (fetch.mock.calls[0]?.[1] as RequestInit).headers as Headers;
+    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
     expect(headers.get('x-default')).toBe('default');
     expect(headers.get('x-method')).toBe('get');
     expect(headers.get('x-option')).toBe('option');
@@ -103,9 +103,9 @@ describe('SSE subscription', () => {
     http.sse('/events', { fetch, reconnect: false });
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);
-    expect(
-      ((fetch.mock.calls[1]?.[1] as RequestInit).headers as Headers).get('authorization')
-    ).toBe('Bearer new-token');
+    expect(new Headers(fetch.mock.calls[1]?.[1]?.headers).get('authorization')).toBe(
+      'Bearer new-token'
+    );
   });
 
   it('refresh 返回 token 但 store 未同步时仍用 recovery.token 重连', async () => {
@@ -122,9 +122,9 @@ describe('SSE subscription', () => {
 
     http.sse('/events', { fetch, reconnect: false });
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-    expect(
-      ((fetch.mock.calls[1]?.[1] as RequestInit).headers as Headers).get('authorization')
-    ).toBe('Bearer recovered-token');
+    expect(new Headers(fetch.mock.calls[1]?.[1]?.headers).get('authorization')).toBe(
+      'Bearer recovered-token'
+    );
   });
 
   it('prepareHeaders 抛错时关闭且不传输重连', async () => {
@@ -340,7 +340,9 @@ describe('SSE subscription', () => {
       const sse = createSseClient({
         fetch,
         credential: createCredential({ store: { read: () => 'old' }, refresh: () => 'new' }),
-        ...(source === 'baseURL' ? { baseURL } : { resolveUrl: (url: string) => baseURL() + url }),
+        ...(source === 'baseURL'
+          ? { baseURL }
+          : { baseURL: 'https://api.test', resolveUrl: (url: string) => baseURL() + url }),
       });
       await new Promise((resolve) =>
         sse('/events', { retryDelay: () => 0, maxRetries: 2, onClose: resolve })
@@ -377,10 +379,8 @@ describe('SSE subscription', () => {
     scheduled.shift()!();
     await vi.waitFor(() => expect(onMessage).toHaveBeenCalledTimes(2));
     expect(fetch.mock.calls[1]?.[1]).toMatchObject({ headers: expect.any(Headers) });
-    expect((fetch.mock.calls[1]?.[1] as RequestInit).headers as Headers).toHaveProperty('get');
-    expect(
-      ((fetch.mock.calls[1]?.[1] as RequestInit).headers as Headers).get('last-event-id')
-    ).toBe('cursor-1');
+    expect(fetch.mock.calls[1]?.[1]?.headers).toHaveProperty('get');
+    expect(new Headers(fetch.mock.calls[1]?.[1]?.headers).get('last-event-id')).toBe('cursor-1');
     subscription.close();
   });
 
@@ -598,9 +598,7 @@ describe('SSE subscription', () => {
     const subscription = sse('/events', { lastEventId: 'seed-0', reconnect: false });
 
     await vi.waitFor(() => expect(subscription.lastEventId).toBe('cursor-2'));
-    expect(
-      ((fetch.mock.calls[0]?.[1] as RequestInit).headers as Headers).get('last-event-id')
-    ).toBe('seed-0');
+    expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('last-event-id')).toBe('seed-0');
   });
 
   it('可重试 5xx 走 onRetry 而非 onError', async () => {
@@ -938,13 +936,13 @@ describe('SSE subscription', () => {
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
 
     for (const call of fetch.mock.calls) {
-      const headers = (call?.[1] as RequestInit).headers as Headers;
+      const headers = new Headers(call?.[1]?.headers);
       for (const [, value] of headers) {
         expect(value).not.toBe('undefined');
       }
     }
-    const getHeaders = (fetch.mock.calls[0]?.[1] as RequestInit).headers as Headers;
-    const postHeaders = (fetch.mock.calls[1]?.[1] as RequestInit).headers as Headers;
+    const getHeaders = new Headers(fetch.mock.calls[0]?.[1]?.headers);
+    const postHeaders = new Headers(fetch.mock.calls[1]?.[1]?.headers);
     expect(getHeaders.get('content-type')).toBeNull();
     expect(postHeaders.get('content-type')).toBe('application/json');
   });
@@ -965,8 +963,8 @@ describe('SSE subscription', () => {
     await vi.waitFor(() => expect(scheduled).toHaveLength(1));
     scheduled[0]?.();
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-    expect((fetch.mock.calls[0]?.[1] as RequestInit).body).toBe('payload');
-    expect((fetch.mock.calls[1]?.[1] as RequestInit).body).toBe('payload');
+    expect(fetch.mock.calls[0]?.[1]?.body).toBe('payload');
+    expect(fetch.mock.calls[1]?.[1]?.body).toBe('payload');
     subscription.close();
   });
 
@@ -1070,7 +1068,7 @@ describe('SSE subscription', () => {
 
     http.sse('/events', { fetch, reconnect: false });
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    expect((fetch.mock.calls[0]?.[1] as RequestInit).credentials).toBe('include');
+    expect(fetch.mock.calls[0]?.[1]?.credentials).toBe('include');
   });
 
   it('多字节字符跨 chunk 拆分时 tail flush 不丢字符', async () => {

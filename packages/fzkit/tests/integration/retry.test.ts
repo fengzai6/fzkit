@@ -1,7 +1,7 @@
 import { createCredential } from '../../src/session';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { createHttpClient } from '../../src';
+import { createHttpClient } from '../../src/http-client';
 import {
   createRefreshAccessToken,
   createTokenStore,
@@ -162,9 +162,11 @@ describe('createHttpClient / retry', () => {
         },
       });
 
+      let profileAttempt = 0;
       queueMatchedHandler(
-        (config) => config.url === '/profile' && !(config as any).__retryCount,
+        (config) => config.url === '/profile' && profileAttempt === 0,
         async (config) => {
+          profileAttempt += 1;
           const error = Object.assign(new Error('Network Error'), {
             config,
             isAxiosError: true,
@@ -174,12 +176,15 @@ describe('createHttpClient / retry', () => {
       );
 
       queueMatchedHandler(
-        (config) => config.url === '/profile' && (config as any).__retryCount === 1,
-        async (config) => ({
-          status: 200,
-          data: { ok: true },
-          config,
-        })
+        (config) => config.url === '/profile' && profileAttempt === 1,
+        async (config) => {
+          profileAttempt += 1;
+          return {
+            status: 200,
+            data: { ok: true },
+            config,
+          };
+        }
       );
 
       const responsePromise = http.get('/profile');
@@ -213,9 +218,12 @@ describe('createHttpClient / retry', () => {
         },
       });
 
+      let slowAttempt = 0;
+      let triggerAttempt = 0;
       queueMatchedHandler(
-        (config) => config.url === '/slow' && !(config as any).__retryCount,
+        (config) => config.url === '/slow' && slowAttempt === 0,
         async (config) => {
+          slowAttempt += 1;
           slowRequestAuthorizations.push(getHeader(config.headers, 'Authorization') ?? '');
           notifySlowRequestStarted?.();
           await waitForRefresh;
@@ -223,8 +231,9 @@ describe('createHttpClient / retry', () => {
         }
       );
       queueMatchedHandler(
-        (config) => config.url === '/refresh-trigger' && !(config as any).__authRetried,
+        (config) => config.url === '/refresh-trigger' && triggerAttempt === 0,
         async () => {
+          triggerAttempt += 1;
           throw { status: 401, data: { message: 'unauthorized' } };
         }
       );
@@ -240,12 +249,16 @@ describe('createHttpClient / retry', () => {
         })
       );
       queueMatchedHandler(
-        (config) => config.url === '/refresh-trigger' && !!(config as any).__authRetried,
-        async (config) => ({ status: 200, data: { ok: true }, config })
+        (config) => config.url === '/refresh-trigger' && triggerAttempt === 1,
+        async (config) => {
+          triggerAttempt += 1;
+          return { status: 200, data: { ok: true }, config };
+        }
       );
       queueMatchedHandler(
-        (config) => config.url === '/slow' && (config as any).__retryCount === 1,
+        (config) => config.url === '/slow' && slowAttempt === 1,
         async (config) => {
+          slowAttempt += 1;
           slowRequestAuthorizations.push(getHeader(config.headers, 'Authorization') ?? '');
           return { status: 200, data: { ok: true }, config };
         }

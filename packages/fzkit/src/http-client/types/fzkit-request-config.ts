@@ -4,7 +4,6 @@ import type {
   AxiosResponse,
   InternalAxiosRequestConfig,
 } from 'axios';
-import type { InternalAxiosRequestState } from './common';
 
 // 本文件的泛型默认值（`D = any`、`T = any`）逐字对齐 axios 原生公开签名
 // （AxiosRequestConfig<D = any>、get<T = any, R = AxiosResponse<T>, D = any>）。
@@ -46,14 +45,6 @@ export type FzkitInterceptedRequestConfig<D = any> = InternalAxiosRequestConfig<
   FzkitAxiosRequestConfig<D>;
 
 /**
- * 拦截器链内带 fzkit 内部状态的完整形态，仅供工厂内部使用。
- *
- * @internal
- */
-export type FzkitInterceptedRequestConfigWithState<D = any> =
-  FzkitInterceptedRequestConfig<D> & InternalAxiosRequestState;
-
-/**
  * AxiosInstance 的可调用签名（实例直接以函数形式发起请求）。
  * Omit 会抹掉调用签名，因此与 Omit 结果做交叉时显式补回。
  *
@@ -66,10 +57,7 @@ export type FzkitInterceptedRequestConfigWithState<D = any> =
 export interface FzkitCallable {
   <T = any, R = AxiosResponse<T>, D = any>(config: AxiosRequestConfig<D>): Promise<R>;
   <T = any, R = AxiosResponse<T>, D = any>(config: FzkitAxiosRequestConfig<D>): Promise<R>;
-  <T = any, R = AxiosResponse<T>, D = any>(
-    url: string,
-    config?: AxiosRequestConfig<D>
-  ): Promise<R>;
+  <T = any, R = AxiosResponse<T>, D = any>(url: string, config?: AxiosRequestConfig<D>): Promise<R>;
   <T = any, R = AxiosResponse<T>, D = any>(
     url: string,
     config?: FzkitAxiosRequestConfig<D>
@@ -83,9 +71,7 @@ export interface FzkitCallable {
  * 普通配置仍命中 axios 原生签名（原生泛型行为不变）。
  */
 export interface FzkitRequestMethods {
-  request<T = any, R = AxiosResponse<T>, D = any>(
-    config: FzkitAxiosRequestConfig<D>
-  ): Promise<R>;
+  request<T = any, R = AxiosResponse<T>, D = any>(config: FzkitAxiosRequestConfig<D>): Promise<R>;
   get<T = any, R = AxiosResponse<T>, D = any>(
     url: string,
     config?: FzkitAxiosRequestConfig<D>

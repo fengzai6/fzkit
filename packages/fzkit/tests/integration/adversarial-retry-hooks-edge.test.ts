@@ -1,7 +1,7 @@
 import { createCredential } from '../../src/session';
 import axios, { AxiosError } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createHttpClient } from '../../src';
+import { createHttpClient } from '../../src/http-client';
 import {
   getHeader,
   queueAxiosError,

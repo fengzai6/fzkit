@@ -75,15 +75,14 @@ describe.each(['resolved 401', 'rejected 401', 'business rejection'])(
   }
 );
 
-it('keeps ordinary retries available after the shared adapter changes the URL', async () => {
+it('skips retrying after the shared adapter mutates the request URL', async () => {
   const { client, recover, shouldReplay } = setup();
   queueCustomHandler(async (config) => {
     config.url = '/other';
     throw { status: 503 };
   });
-  queueCustomHandler(async (config) => ({ data: config.url }));
 
-  await expect(client.get('/profile')).resolves.toMatchObject({ data: '/profile' });
+  await expect(client.get('/profile')).rejects.toMatchObject({ response: { status: 503 } });
   expect(shouldReplay).not.toHaveBeenCalled();
   expect(recover).not.toHaveBeenCalled();
 });

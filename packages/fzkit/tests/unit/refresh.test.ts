@@ -1,16 +1,15 @@
 import type { InternalAxiosRequestConfig } from 'axios';
 import { AxiosHeaders } from 'axios';
 import { describe, expect, it } from 'vitest';
-import { InternalAxiosRequestState } from '../../src/http-client/types/common';
 import { shouldSkipRefresh, shouldSkipRefreshUrl } from '../../src/http-client/utils/refresh';
 
 const createRequestConfig = (
-  config: Partial<InternalAxiosRequestConfig & InternalAxiosRequestState> = {}
-): InternalAxiosRequestConfig & InternalAxiosRequestState => {
+  config: Partial<InternalAxiosRequestConfig> = {}
+): InternalAxiosRequestConfig => {
   return {
     headers: new AxiosHeaders(),
     ...config,
-  } as InternalAxiosRequestConfig & InternalAxiosRequestState;
+  } as InternalAxiosRequestConfig;
 };
 
 describe('shouldSkipRefresh', () => {

@@ -1,6 +1,5 @@
 import {
   AxiosHeaders,
-  type AxiosAdapter,
   type AxiosRequestConfig,
   type AxiosResponse,
   type InternalAxiosRequestConfig,
@@ -12,7 +11,9 @@ import { captureQuery, captureSerializer } from './replay-query';
 const READ_METHODS = ['get', 'head', 'options'];
 
 export function captureReplayGuard(config: InternalAxiosRequestConfig, header: string) {
-  const { data, url, baseURL, allowAbsoluteUrls, params, paramsSerializer } = config;
+  const { auth, data, url, baseURL, allowAbsoluteUrls, params, paramsSerializer } = config;
+  const authUsername = auth?.username;
+  const authPassword = auth?.password;
   const queryUnchanged = captureQuery(params);
   const serializerUnchanged = captureSerializer(paramsSerializer);
   const method = config.method?.toLowerCase();
@@ -20,7 +21,9 @@ export function captureReplayGuard(config: InternalAxiosRequestConfig, header: s
   return () => {
     try {
       return (
-        !config.auth &&
+        config.auth === auth &&
+        config.auth?.username === authUsername &&
+        config.auth?.password === authPassword &&
         config.method?.toLowerCase() === method &&
         config.url === url &&
         config.baseURL === baseURL &&
@@ -38,37 +41,48 @@ export function captureReplayGuard(config: InternalAxiosRequestConfig, header: s
   };
 }
 
-export function createReplaySender(
-  send: AxiosAdapter,
-  config: InternalAxiosRequestConfig,
-  header: string
-) {
-  const unchanged = captureReplayGuard(config, header);
-  const serializer = config.paramsSerializer;
-  if (!serializer || !config.params || !unchanged()) return { dispatch: send, unchanged };
-  const serialize = typeof serializer === 'function' ? serializer : serializer.serialize;
-  if (!serialize) return { dispatch: send, unchanged };
-
-  // 适配器可持有实际发送的临时配置，恢复期间也要核对它。
-  let query: string | undefined;
-  const memoized: typeof config.paramsSerializer = {
-    ...(typeof serializer === 'object' ? serializer : {}),
-    serialize: (params, options) => (query ??= serialize(params, options)),
-  };
-  const memoizedUnchanged = captureSerializer(memoized);
-  const dispatch: AxiosAdapter = async (request) => {
-    const original = request.paramsSerializer;
-    request.paramsSerializer = memoized;
-    try {
-      return await send(request);
-    } finally {
-      if (request.paramsSerializer === memoized) request.paramsSerializer = original;
-    }
-  };
-  return { dispatch, unchanged: () => unchanged() && memoizedUnchanged() };
+export interface MemoizedParamsSerializer {
+  readonly memoized: NonNullable<AxiosRequestConfig['paramsSerializer']>;
+  unchanged(): boolean;
+  withMemoized<T>(request: InternalAxiosRequestConfig, run: () => Promise<T>): Promise<T>;
 }
 
-function reusableBody(data: unknown): boolean {
+/**
+ * 为自定义 paramsSerializer 创建请求级记忆化包装，确保重放或重试复用首次生成的查询串，
+ * 并检测原配置及临时配置上的序列化器是否被改写。
+ */
+export function createMemoizedParamsSerializer(
+  config: InternalAxiosRequestConfig
+): MemoizedParamsSerializer | null {
+  const serializer = config.paramsSerializer;
+  if (!serializer || !config.params) return null;
+  if (!captureSerializer(serializer)()) return null;
+  const serialize = typeof serializer === 'function' ? serializer : serializer.serialize;
+  if (!serialize) return null;
+
+  let cachedQuery: string | undefined;
+  const memoized: NonNullable<AxiosRequestConfig['paramsSerializer']> = {
+    ...(typeof serializer === 'object' ? serializer : {}),
+    serialize: (params, options) => (cachedQuery ??= serialize(params, options)),
+  };
+  const memoizedUnchanged = captureSerializer(memoized);
+
+  return {
+    memoized,
+    unchanged: () => memoizedUnchanged(),
+    async withMemoized<T>(request: InternalAxiosRequestConfig, run: () => Promise<T>): Promise<T> {
+      const original = request.paramsSerializer;
+      request.paramsSerializer = memoized;
+      try {
+        return await run();
+      } finally {
+        if (request.paramsSerializer === memoized) request.paramsSerializer = original;
+      }
+    },
+  };
+}
+
+export function reusableBody(data: unknown): boolean {
   if (data == null || ['string', 'number', 'boolean'].includes(typeof data)) return true;
   if (typeof data !== 'object' || 'pipe' in data || 'getReader' in data) return false;
 

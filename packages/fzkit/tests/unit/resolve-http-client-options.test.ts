@@ -27,6 +27,6 @@ describe('resolveHttpClientOptions', () => {
     expect(resolved.accessTokenPrefix).toBe('Bearer');
     expect(resolved.credential).toBeUndefined();
     expect(resolved.skipRefreshUrls).toEqual([]);
-    expect(resolved.shouldRefreshByResponse({} as never)).toBe(false);
+    expect(resolved.shouldRefreshByResponse).toBeUndefined();
   });
 });

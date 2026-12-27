@@ -8,6 +8,8 @@ import { queueAxiosError, queueCustomHandler, queueResponse } from '../test-util
 function setup(token: string | null = 'old', client = axios.create()) {
   const snapshot = { token, version: 1 };
   const credential = {
+    active: true,
+    assertActive: vi.fn(),
     getCredential: vi.fn(async () => snapshot),
     recover: vi.fn(async (_rejected: typeof snapshot) => ({ token: token && 'new', version: 2 })),
     clear: vi.fn(),

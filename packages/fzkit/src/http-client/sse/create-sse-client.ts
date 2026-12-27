@@ -1,24 +1,18 @@
-import { createParser } from 'eventsource-parser';
 import type { Credential, CredentialSnapshot } from '../../session';
-import { DEFAULT_AUTH_HEADER } from '../constants';
-import { formatAccessToken } from '../utils/token';
-import { assertCredentialActive } from '../../session/credential-read';
+import { prepareSseAttempt, type SsePreparedRequest } from './prepare-request';
+import { consumeSseStream, discardBody } from './stream-consumer';
 import type {
   SseCloseReason,
   SseCredentials,
-  SseEvent,
   SseHeadersInit,
   SseOptions,
   SseRetryReason,
   SseState,
   SseSubscription,
 } from './types';
-import {
-  assertReplayableBody,
-  createSseError,
-  resolveReconnectDelay,
-  resolveSseUrl,
-} from './utils';
+import { assertReplayableBody, createSseError, resolveReconnectDelay } from './utils';
+
+export type { SsePreparedRequest };
 
 export interface CreateSseClientDependencies {
   credential?: Credential;
@@ -44,20 +38,6 @@ export interface CreateSseClientDependencies {
   clearTimeout?: (timer: ReturnType<typeof setTimeout>) => void;
 }
 
-export interface SsePreparedRequest {
-  headers: Headers;
-  explicitAuthorization: boolean;
-  skipRefresh: boolean;
-  /** 建连前终态失败（如主动 refresh 鉴权失败）；不发请求、不重连 */
-  terminalError?: unknown;
-}
-
-const discardBody = (response: Response) => {
-  try {
-    void response.body?.cancel();
-  } catch {}
-};
-
 /**
  * 订阅生命周期状态机：
  * - connecting：建连中（含 401 鉴权恢复的立即重连）
@@ -65,9 +45,6 @@ const discardBody = (response: Response) => {
  * - retrying：等待重连计时器
  * - closed：终态，不再有任何连接/计时器动作
  */
-type LifecycleState = SseState;
-
-/** 单次连接尝试的上下文：随连接结束销毁，避免闭包级临时变量跨连接互相污染 */
 interface ConnectionAttempt {
   controller: AbortController;
   preparing: boolean;
@@ -75,25 +52,21 @@ interface ConnectionAttempt {
   idleTriggered: boolean;
   connectTimer?: ReturnType<typeof setTimeout>;
   connectTimeoutTriggered: boolean;
-  explicitAuthorization: boolean;
-  skipRefresh: boolean;
 }
 
 export const createSseClient = (dependencies: CreateSseClientDependencies) => {
-  if ('createAuthSession' in dependencies || 'getUsedToken' in dependencies) {
-    throw new TypeError('Use credential for SSE authentication');
-  }
   return (url: string, options: SseOptions = {}): SseSubscription => {
     const fetchImplementation = options.fetch ?? dependencies.fetch ?? globalThis.fetch;
     const { credential } = dependencies;
     const method = options.method ?? 'GET';
     const reconnect = options.reconnect ?? !(credential && method === 'POST');
     const sequentialMessages = options.sequentialMessages === true;
+    const setTimer = dependencies.setTimeout ?? setTimeout;
+    const clearTimer = dependencies.clearTimeout ?? clearTimeout;
 
     assertReplayableBody(options.body, reconnect);
 
-    // —— 订阅级状态（跨连接持久）——
-    let state: LifecycleState = 'connecting';
+    let state: SseState = 'connecting';
     let closeCalled = false;
     let lastEventId: string | undefined = options.lastEventId;
     let retries = 0;
@@ -103,16 +76,14 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let activeAttempt: ConnectionAttempt | undefined;
     let activeUrl: string | undefined;
-
+    let activeBaseUrl: string | undefined;
     let recovered = false;
 
-    // 经函数读取状态：闭包（timer / abort 监听）会异步改写 state，
-    // 函数调用同时避免 TS 在 connect 内错误收窄该变量
     const isClosed = () => state === 'closed';
 
     const clearIdleTimer = (attempt: ConnectionAttempt | undefined) => {
       if (attempt?.idleTimer) {
-        (dependencies.clearTimeout ?? clearTimeout)(attempt.idleTimer);
+        clearTimer(attempt.idleTimer);
         attempt.idleTimer = undefined;
       }
     };
@@ -120,7 +91,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     const armIdleTimer = (attempt: ConnectionAttempt) => {
       clearIdleTimer(attempt);
       if (options.idleTimeoutMs && options.idleTimeoutMs > 0) {
-        attempt.idleTimer = (dependencies.setTimeout ?? setTimeout)(() => {
+        attempt.idleTimer = setTimer(() => {
           attempt.idleTriggered = true;
           attempt.controller.abort();
         }, options.idleTimeoutMs);
@@ -129,7 +100,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
 
     const clearConnectTimer = (attempt: ConnectionAttempt | undefined) => {
       if (attempt?.connectTimer) {
-        (dependencies.clearTimeout ?? clearTimeout)(attempt.connectTimer);
+        clearTimer(attempt.connectTimer);
         attempt.connectTimer = undefined;
       }
     };
@@ -137,7 +108,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     const armConnectTimer = (attempt: ConnectionAttempt) => {
       clearConnectTimer(attempt);
       if (options.connectTimeoutMs && options.connectTimeoutMs > 0) {
-        attempt.connectTimer = (dependencies.setTimeout ?? setTimeout)(() => {
+        attempt.connectTimer = setTimer(() => {
           attempt.connectTimeoutTriggered = true;
           attempt.controller.abort();
         }, options.connectTimeoutMs);
@@ -152,12 +123,11 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
       state = 'closed';
       activeAttempt?.controller.abort();
       if (timer) {
-        (dependencies.clearTimeout ?? clearTimeout)(timer);
+        clearTimer(timer);
         timer = undefined;
       }
       clearIdleTimer(activeAttempt);
       clearConnectTimer(activeAttempt);
-      // 释放订阅级 signal 监听：共享长生命周期 signal 下避免监听器累积
       options.signal?.removeEventListener('abort', abortSubscription);
       try {
         void options.onClose?.(reason);
@@ -184,7 +154,7 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
     };
 
     const schedule = (reason: SseRetryReason, error?: unknown, status?: number) => {
-      if (state === 'closed') return;
+      if (isClosed()) return;
       if (error !== undefined) {
         lastError = error;
         lastErrorStatus = status;
@@ -202,109 +172,69 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         const rawDelay = options.retryDelay
           ? options.retryDelay({ attempt: retries + 1, reason, serverRetryMs })
           : resolveReconnectDelay(reason, retries, serverRetryMs);
-        // 与 HTTP retryPolicy 对齐：非有限 / 非正数 delay 归一为 0，避免 timer 异常
         delay =
           typeof rawDelay === 'number' && Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 0;
       } catch (policyError) {
-        // retryDelay 编程错误：停止重试并进入终态 onError，与 HTTP 路径策略错误语义一致
         reportError(policyError);
         return close('error');
       }
       retries++;
       notifyRetry({ attempt: retries, delayMs: delay, reason });
-      // onRetry 内允许调用 close() 中止本次重连：close 会改状态并清理，
-      // 这里必须重新检查，避免 state 被覆盖回 retrying 导致订阅"复活"
       if (isClosed()) return;
       state = 'retrying';
-      timer = (dependencies.setTimeout ?? setTimeout)(() => void connect(), delay);
+      timer = setTimer(() => void connect(), delay);
     };
 
     const isUnauthorized = (status: number) =>
       dependencies.isUnauthorized?.(status) ?? status === 401;
 
     const connect = async (updated?: CredentialSnapshot): Promise<void> => {
-      if (state === 'closed') return;
+      if (isClosed()) return;
       state = 'connecting';
       const attempt: ConnectionAttempt = {
         controller: new AbortController(),
         preparing: true,
         idleTriggered: false,
         connectTimeoutTriggered: false,
-        explicitAuthorization: false,
-        skipRefresh: false,
       };
       activeAttempt = attempt;
-      // retry: 提示只约束"当前连接"结束后的重连时机，新连接重新采集
       serverRetryMs = undefined;
 
       try {
-        // 只有鉴权恢复复用被拒的目标，普通重连重新读取动态地址。
         if (!updated || activeUrl === undefined) {
           activeUrl = undefined;
-          const baseURL =
-            typeof dependencies.baseURL === 'function'
-              ? dependencies.baseURL()
-              : dependencies.baseURL;
-          activeUrl = dependencies.resolveUrl
-            ? dependencies.resolveUrl(url, options)
-            : resolveSseUrl(url, baseURL);
+          activeBaseUrl = undefined;
         }
-        const finalUrl = activeUrl;
-
-        const prepared = dependencies.prepareHeaders
-          ? await dependencies.prepareHeaders(options, url, lastEventId)
-          : {
-              headers: new Headers(dependencies.defaultHeaders?.(method)),
-              explicitAuthorization: false,
-              skipRefresh: false,
-            };
-        if (isClosed() || activeAttempt !== attempt) return;
-        if (prepared.terminalError !== undefined) {
-          reportError(prepared.terminalError);
-          return close('error');
-        }
-        const headers = new Headers(prepared.headers);
-        attempt.explicitAuthorization = prepared.explicitAuthorization;
-        attempt.skipRefresh = prepared.skipRefresh;
-
-        if (!dependencies.prepareHeaders) {
-          new Headers(options.headers).forEach((value, name) => headers.set(name, value));
-          headers.set('Accept', 'text/event-stream');
-          if (lastEventId !== undefined) headers.set('Last-Event-ID', lastEventId);
-        }
-
-        let snapshot: CredentialSnapshot | undefined;
-        const name = dependencies.accessTokenHeaderName ?? DEFAULT_AUTH_HEADER.name;
-        const fetchBase = globalThis.document?.baseURI ?? globalThis.location?.href;
-        const address = new URL(finalUrl, fetchBase ?? 'http://localhost');
-        if (fetchBase) activeUrl = address.href;
-        const acceptsSession =
-          /^https?:$/.test(address.protocol) && !address.username && !address.password;
-        if (credential && acceptsSession && !attempt.explicitAuthorization && !headers.has(name)) {
-          assertCredentialActive(credential);
-          snapshot = updated ?? (await credential.getCredential());
-          if (isClosed() || activeAttempt !== attempt) return;
-          assertCredentialActive(credential);
-          if (snapshot.token) {
-            const prefix = dependencies.accessTokenPrefix ?? DEFAULT_AUTH_HEADER.prefix;
-            headers.set(name, formatAccessToken(prefix, snapshot.token));
-          }
-        }
-        if (isClosed()) return;
+        const prepared = await prepareSseAttempt({
+          url,
+          method,
+          options,
+          lastEventId,
+          cachedUrl: activeUrl,
+          cachedBaseURL: activeBaseUrl,
+          updatedSnapshot: updated,
+          credential,
+          accessTokenHeaderName: dependencies.accessTokenHeaderName,
+          accessTokenPrefix: dependencies.accessTokenPrefix,
+          baseURL: dependencies.baseURL,
+          defaultHeaders: dependencies.defaultHeaders,
+          resolveUrl: dependencies.resolveUrl,
+          prepareHeaders: dependencies.prepareHeaders,
+          onResolvedUrl(resolved) {
+            activeUrl = resolved;
+          },
+          isStale: () => isClosed() || activeAttempt !== attempt,
+        });
+        if (!prepared) return;
+        activeUrl = prepared.activeUrl;
+        activeBaseUrl = prepared.baseURL;
         attempt.preparing = false;
 
-        // json 快捷选项：body 未显式提供时序列化；content-type 由调用方优先
-        const jsonBody = options.body == null && options.json !== undefined;
-        const requestBody = options.body ?? (jsonBody ? JSON.stringify(options.json) : undefined);
-        if (jsonBody && !headers.has('content-type')) {
-          headers.set('content-type', 'application/json');
-        }
-
         armConnectTimer(attempt);
-        const response = await fetchImplementation(fetchBase ? address.href : finalUrl, {
+        const response = await fetchImplementation(prepared.requestUrl, {
           method,
-          body: requestBody,
-          headers,
+          body: prepared.body,
+          headers: prepared.headers,
           signal: attempt.controller.signal,
           credentials: options.credentials ?? dependencies.defaultCredentials,
           cache: options.cache,
@@ -323,10 +253,16 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
 
         if (isUnauthorized(response.status)) {
           discardBody(response);
-          if (credential && snapshot && !attempt.skipRefresh && !recovered && method === 'GET') {
+          if (
+            credential &&
+            prepared.snapshot &&
+            !prepared.skipRefresh &&
+            !recovered &&
+            method === 'GET'
+          ) {
             recovered = true;
             try {
-              return void connect(await credential.recover(snapshot));
+              return void connect(await credential.recover(prepared.snapshot));
             } catch (error) {
               if (!isClosed()) reportError(error);
             }
@@ -368,7 +304,6 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
         state = 'open';
         recovered = false;
 
-        // 读取流之前等待 onOpen 完成：同步 throw 与异步 rejection 统一视为建连失败
         try {
           await options.onOpen?.(response);
         } catch (error) {
@@ -382,88 +317,29 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           return;
         }
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let fatal: unknown;
-        // sequentialMessages 模式下事件先入队，由读循环逐个 await 处理形成背压
-        const pendingEvents: SseEvent[] = [];
-
-        const drainSequential = async () => {
-          while (pendingEvents.length > 0 && !fatal && !isClosed()) {
-            const event = pendingEvents.shift()!;
-            try {
-              await options.onMessage?.(event);
-            } catch (handlerError) {
-              reportError(handlerError);
-            }
-            if (isClosed() || activeAttempt !== attempt) return;
-            // 游标与健康度按"处理完成"确认（无论成败）：
-            // 中途断流时，未完成处理的事件可凭旧游标重放
-            if (event.id !== undefined) lastEventId = event.id;
-            retries = 0;
-            lastError = undefined;
-            lastErrorStatus = undefined;
-            // 处理进度视为活性，重置空闲计时
-            armIdleTimer(attempt);
-          }
-        };
-
-        const parser = createParser({
-          onEvent(event) {
-            if (isClosed() || activeAttempt !== attempt) return;
-            const message: SseEvent = {
-              id: event.id,
-              event: event.event ?? 'message',
-              data: event.data,
-            };
-            if (sequentialMessages) {
-              pendingEvents.push(message);
-              return;
-            }
-            if (event.id !== undefined) lastEventId = event.id;
-            // 连接健康度按事件到达归零，与处理器是否成功无关
-            retries = 0;
-            lastError = undefined;
-            lastErrorStatus = undefined;
-            try {
-              const result = options.onMessage?.(message);
-              // 处理器错误（同步 throw / 异步 rejection）上报 onError，但不中断流
-              if (result && typeof result.then === 'function') {
-                void result.catch((handlerError: unknown) => {
-                  if (!isClosed()) reportError(handlerError);
-                });
-              }
-            } catch (handlerError) {
-              reportError(handlerError);
-            }
+        const fatal = await consumeSseStream({
+          body: response.body,
+          sequentialMessages,
+          onMessage: options.onMessage,
+          isOpen: () => state === 'open',
+          isCurrent: () => activeAttempt === attempt,
+          onLastEventId(id) {
+            lastEventId = id;
           },
-          onRetry(retry) {
+          onHealthy() {
+            retries = 0;
+            lastError = undefined;
+            lastErrorStatus = undefined;
+          },
+          onServerRetry(retry) {
             serverRetryMs = retry;
           },
+          onActivity: () => armIdleTimer(attempt),
           onError(error) {
-            fatal = error;
+            if (!isClosed()) reportError(error);
           },
+          onCleanupTimer: () => clearIdleTimer(attempt),
         });
-
-        armIdleTimer(attempt);
-        try {
-          while (state === 'open' && !fatal) {
-            const { done, value } = await reader.read();
-            if (done || isClosed() || activeAttempt !== attempt) break;
-            parser.feed(decoder.decode(value, { stream: true }));
-            armIdleTimer(attempt);
-            if (sequentialMessages) await drainSequential();
-          }
-          // flush 尾部多字节字符，避免跨 chunk 截断丢失
-          const tail = decoder.decode();
-          if (tail && !isClosed() && activeAttempt === attempt) parser.feed(tail);
-          if (sequentialMessages) await drainSequential();
-        } finally {
-          clearIdleTimer(attempt);
-          try {
-            await reader.cancel();
-          } catch {}
-        }
 
         if (fatal) {
           reportError(fatal);
@@ -486,8 +362,6 @@ export const createSseClient = (dependencies: CreateSseClientDependencies) => {
           reportError(error);
           return close('error');
         }
-        // 网络/流错误（含非本订阅来源的 AbortError）统一按可恢复错误重连，
-        // 不再静默吞掉导致订阅无通知挂死
         schedule('error', error);
       }
     };

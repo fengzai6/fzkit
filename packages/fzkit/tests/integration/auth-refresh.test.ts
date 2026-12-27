@@ -1,7 +1,7 @@
 import { createCredential } from '../../src/session';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { createHttpClient } from '../../src';
+import { createHttpClient } from '../../src/http-client';
 import {
   createRefreshAccessToken,
   createTokenStore,
@@ -110,7 +110,9 @@ describe('createHttpClient / auth-refresh', () => {
     queueAxiosError({ status: 401, data: { message: 'refresh expired' } });
 
     await expect(http.get('/profile')).rejects.toMatchObject({
-      response: { status: 401, data: { message: 'refresh expired' } },
+      name: 'CredentialError',
+      code: 'expired',
+      cause: { response: { status: 401, data: { message: 'refresh expired' } } },
     });
 
     expect(refreshAccessToken).toHaveBeenCalledTimes(1);

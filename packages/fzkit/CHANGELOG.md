@@ -4,12 +4,32 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- 根入口 `fzkit` 改为零 Axios 依赖核心门面，聚合导出 `fzkit/session` 与 `fzkit/sse`。`createHttpClient` 请改从 `fzkit/http-client` 导入。
+- `fzkit/session` 彻底移除内部 `Symbol.for` 隐藏属性；`Credential` 公开只读属性 `active` 与 `assertActive()` 方法，并导出 `CredentialError`（`code: 'cleared' | 'recursive' | 'foreign-snapshot' | 'expired' | 'refresh-failed'`，原始错误挂在 `.cause`）与 `isCredentialError`。刷新、映射与存储写入异常统一包装为 `CredentialError`，`store.read()` 异常原样抛出。
+- `createHttpClient` 重构为单一传输协调层，所有鉴权重放（含未配置 `authReplayPolicy` 的安全读请求）和通用重试均不再重入用户 request/response 拦截器与 `transformRequest`；并默认启用与 `attachAxiosSession` 一致的同源凭据保护。
+- SSE（`http.sse()` 与独立 `createSseClient`）与 HTTP 对齐同源凭据边界（共享零 Axios 依赖的 `matchesServiceOrigin`），跨域或无 `baseURL` 的绝对地址不再注入主会话 token 或触发恢复。
+- 移除 0.3.x 残留的运行时 legacy 选项报错守卫（`LEGACY_HTTP_CLIENT_OPTIONS`、`getToken/setToken/clearToken`、`createAuthSession/getUsedToken`）以及未使用的 `SsePreparedRequest.terminalError`。
+- `packages/fzkit/package.json` 声明 `engines: { "node": ">=20" }`。
+
 ### Added
 
+- `attachAxiosSession` 导出 `AttachAxiosSessionOptions`，补齐 `accessTokenHeaderName`、`accessTokenPrefix`、`unauthorizedStatusCode`、`skipRefreshUrls`、`authReplayPolicy` 与 `shouldRefreshByResponse`。
+- 导出 `Session<T>` 接口（`fzkit` 与 `fzkit/session`），并在 `fzkit` 与 `fzkit/sse` 补齐 `SseFetch`、`SseBodyInit`、`SseHeadersInit`、`SseCredentials`、`SseRequestCache`、`SseRequestRedirect`、`SseRequestMode`、`SseReferrerPolicy` 辅助类型导出。
+- 新增 `oxlint` 检查、`yarn format:check`、Node 20/24 CI 矩阵以及独立消费者最低版本兼容验证（`check:compat`：`axios@1.7.0` + `typescript@5.9.3`）；`publish-npm.yml` 同步补齐 `format:check` 与 `lint`。
 - `createHttpClient` 和 `attachAxiosSession` 支持客户端顶层 `authReplayPolicy`。用 `methods: 'all'` 或方法列表允许可重发的写请求在鉴权恢复后重放一次，按需用 `shouldReplay` 排除特定接口。默认仍仅重放无请求体的 GET、HEAD、OPTIONS，不支持请求级覆盖。
+
+### Changed
+
+- `createHttpClient` 移除影子 `new Axios()` 实例、`isShallowCopy`、`WeakMap`、`REQUEST_ID` 与请求配置上的 6 个 `__*` 私有字段；`createDedupeAdapter` 回归纯职责 in-flight GET 合并（移除 `captureGuard` / `onInvalidReplay` / `replayGuard` 反向钩子）。
+- `create-sse-client.ts` 拆分为 `prepare-request.ts`、`stream-consumer.ts` 与 `create-sse-client.ts` 三个模块，保持零 Axios 依赖与原有语义。
 
 ### Fixed
 
+- 修复 `retryDelay` 等待期间无法被 `AbortSignal` / `CancelToken` 立即中断的问题，并在取消时立即释放监听器避免共享信号残留；通用重试同样拒绝不可重用请求体（如一次性流）。
+- 修复 `shouldRefreshByResponse` 与 `retryPolicy.shouldRetry` 在原始 JSON 字符串响应下可能读到未解析数据的问题，由协调层执行单次 `transformResponse` 并屏蔽 Axios 二次转换。
+- 修复 `paramsSerializer` 在不可安全快照场景下意外触发 getter 的问题，并在 `prepareHeaders` 抛错前保留已解析的 SSE `SseError.url`。
 - HTTP 鉴权恢复前释放不再返回给调用方的流式响应。工厂识别 URL 中的显式身份，在等待动态请求头期间清理内置凭据后不再重放；挂载模式兼容将请求头转换为普通对象的适配器。
 
 ## [0.4.0] - 2026-12-17

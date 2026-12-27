@@ -22,11 +22,19 @@ it('reports a failed renewal once as refresh without sending or retrying the upl
     retryPolicy: { maxRetries: 1, shouldRetry, retryDelay: () => 0 },
   });
   queueAxiosError({ status: 503 });
-  await expect(http.post('/upload', 'body')).rejects.toMatchObject({ response: { status: 503 } });
+  await expect(http.post('/upload', 'body')).rejects.toMatchObject({
+    name: 'CredentialError',
+    code: 'refresh-failed',
+    cause: { response: { status: 503 } },
+  });
   expect(send).not.toHaveBeenCalled();
   expect(shouldRetry).not.toHaveBeenCalled();
   expect(onError).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ response: expect.objectContaining({ status: 503 }) }),
+    expect.objectContaining({
+      name: 'CredentialError',
+      code: 'refresh-failed',
+      cause: expect.objectContaining({ response: expect.objectContaining({ status: 503 }) }),
+    }),
     { type: 'refresh' }
   );
 });
@@ -43,7 +51,11 @@ it('reports a shared renewal failure once per waiting request without changing t
   await Promise.all([
     expect(http.get('/orders')).rejects.toThrow('offline'),
     expect(http.post('/upload', 'body')).rejects.toThrow('offline'),
-    expect(credential.getCredential()).rejects.toBe(failure),
+    expect(credential.getCredential()).rejects.toMatchObject({
+      name: 'CredentialError',
+      code: 'refresh-failed',
+      cause: failure,
+    }),
   ]);
   expect(refresh).toHaveBeenCalledOnce();
   expect(onError.mock.calls.map(([, context]) => context.type)).toEqual(['refresh', 'refresh']);
@@ -147,7 +159,11 @@ it('uses JWT expiry as a hint and does not clear on temporary renewal failure', 
     refreshBufferMs: 500,
     refresh,
   });
-  await expect(credential.getCredential()).rejects.toBe(cause);
+  await expect(credential.getCredential()).rejects.toMatchObject({
+    name: 'CredentialError',
+    code: 'refresh-failed',
+    cause,
+  });
   expect(write).not.toHaveBeenCalled();
   expect((await credential.getCredential()).token).toBe('new');
 });

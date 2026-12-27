@@ -12,9 +12,17 @@ export type {
 } from '../http-client/sse/create-sse-client';
 export { SseError } from '../http-client/sse/types';
 export type {
+  SseBodyInit,
   SseCloseReason,
+  SseCredentials,
   SseEvent,
+  SseFetch,
+  SseHeadersInit,
   SseOptions,
+  SseReferrerPolicy,
+  SseRequestCache,
+  SseRequestMode,
+  SseRequestRedirect,
   SseRetryInfo,
   SseRetryReason,
   SseState,

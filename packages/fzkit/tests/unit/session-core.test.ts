@@ -39,10 +39,22 @@ it('leaves transient errors and permission failures retryable', async () => {
     .mockRejectedValueOnce(403)
     .mockRejectedValue(401);
   const a = createCredential({ cookie: true, refresh, isExpired: (e) => e === 401, onExpired });
-  await expect(a.refresh()).rejects.toBe('offline');
-  await expect(a.refresh()).rejects.toBe(403);
+  await expect(a.refresh()).rejects.toMatchObject({
+    name: 'CredentialError',
+    code: 'refresh-failed',
+    cause: 'offline',
+  });
+  await expect(a.refresh()).rejects.toMatchObject({
+    name: 'CredentialError',
+    code: 'refresh-failed',
+    cause: 403,
+  });
   expect(onExpired).not.toHaveBeenCalled();
-  await expect(a.refresh()).rejects.toBe(401);
+  await expect(a.refresh()).rejects.toMatchObject({
+    name: 'CredentialError',
+    code: 'expired',
+    cause: 401,
+  });
   expect(onExpired).toHaveBeenCalledTimes(1);
 });
 
@@ -100,13 +112,20 @@ it('allows detached handlers and rejects direct recursion instead of waiting on 
   const first = await getCredential();
   const second = await refresh();
   expect(await recover(first)).toBe(second);
+  const onExpired = vi.fn();
   const recursive = createCredential({
     cookie: true,
+    isExpired: () => true,
+    onExpired,
     refresh: async () => {
       await recursive.getCredential();
     },
   });
-  await expect(recursive.refresh()).rejects.toThrow(/recursive/i);
+  await expect(recursive.refresh()).rejects.toMatchObject({
+    name: 'CredentialError',
+    code: 'recursive',
+  });
+  expect(onExpired).not.toHaveBeenCalled();
 });
 
 it.each(['', { token: '', expiresAt: 0 }])(
@@ -244,7 +263,12 @@ it('validates the projected value before writing and keeps the old snapshot on m
   expect(await credential.getCredential()).toBe(before);
 });
 
-it('does not silently accept legacy credential options', () => {
-  const legacy = { getToken: () => 'old', refresh: () => 'new' };
-  expect(() => createCredential(legacy as never)).toThrow(/store/i);
+it('exposes active state and assertActive without hidden symbols', async () => {
+  const credential = createCredential({ store: { read: () => 'old' }, refresh: () => 'new' });
+  expect(credential.active).toBe(true);
+  expect(() => credential.assertActive()).not.toThrow();
+  expect(Object.getOwnPropertySymbols(credential.getCredential)).toEqual([]);
+  await credential.clear();
+  expect(credential.active).toBe(false);
+  expect(() => credential.assertActive()).toThrow(/cleared/i);
 });

@@ -1,7 +1,9 @@
-import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
+import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import axios, { AxiosError } from 'axios';
 import type { DedupeManager, SharedPendingEntry } from './dedupe-manager';
-import type { FzkitInterceptedRequestConfigWithState } from './types/fzkit-request-config';
+import type { DedupeContext } from './types/common';
+import type { FzkitInterceptedRequestConfig } from './types/fzkit-request-config';
+import { captureReplayGuard } from './utils/can-replay';
 import { resolveAdapter } from './utils/resolve-adapter';
 import {
   cloneDeep,
@@ -50,14 +52,28 @@ const forkError = (error: unknown, config: InternalAxiosRequestConfig): unknown 
   return error;
 };
 
+export type DedupeDispatch = (
+  config: InternalAxiosRequestConfig,
+  context?: DedupeContext
+) => Promise<AxiosResponse>;
+
 /**
- * adapter 层 in-flight GET 合并。
+ * 在请求合并场景下返回包含共享配置完整性标记的结果；不接收外部业务回调或反向钩子。
+ *
+ * @internal
+ */
+export const isSharedConfigMutated = (target: object): boolean => mutatedSharedResults.has(target);
+const mutatedSharedResults = new WeakSet<object>();
+
+/**
+ * 纯职责 adapter 层 in-flight GET 合并。
  *
  * - 共享底层网络 Promise + 内部 AbortController
  * - 每个消费者绑定自己的 config / cancel / timeout
  * - 消费者取消仅为逻辑取消；refCount 归零才物理 abort
  * - shared timeout 取参与者中的 max(timeout)；任一无限则 shared 不强制超时
- * - 成功响应只深拷贝 data，避免消费者互相污染
+ * - 成功响应与错误响应仅深拷贝 data，避免消费者互相污染
+ * - 不感知鉴权重放或重试策略；仅如实标记共享发送配置是否被适配器改写
  *
  * @internal
  */
@@ -65,15 +81,13 @@ export const createDedupeAdapter = ({
   underlyingAdapter,
   dedupeManager,
   clientDedupeEnabled,
-  captureGuard,
-  onInvalidReplay,
+  authHeaderName,
 }: {
   underlyingAdapter: InternalAxiosRequestConfig['adapter'];
   dedupeManager: DedupeManager;
   clientDedupeEnabled: boolean;
-  captureGuard?: (config: InternalAxiosRequestConfig) => () => boolean;
-  onInvalidReplay?: (config: InternalAxiosRequestConfig) => void;
-}): AxiosAdapter => {
+  authHeaderName?: string;
+}): DedupeDispatch => {
   const dispatch = (config: InternalAxiosRequestConfig): Promise<AxiosResponse> =>
     Promise.resolve(resolveAdapter(underlyingAdapter, config)(config));
 
@@ -91,10 +105,13 @@ export const createDedupeAdapter = ({
       timeout: 0,
     } as InternalAxiosRequestConfig;
 
-    const replayGuard = captureGuard?.(sharedConfig);
+    const isSharedConfigUnchanged = authHeaderName
+      ? captureReplayGuard(sharedConfig, authHeaderName)
+      : undefined;
+
     return {
-      replayGuard,
       promise: dispatch(sharedConfig),
+      isSharedConfigUnchanged,
       controller,
       refCount: 0,
       timeouts: [],
@@ -135,12 +152,6 @@ export const createDedupeAdapter = ({
         settle(() => reject(error));
       };
 
-      const settleShared = (fork: () => void) => {
-        if (settled) return;
-        if (entry.replayGuard?.() === false) onInvalidReplay?.(config);
-        settle(fork);
-      };
-
       const cleanupCancel = subscribeCancel(config, () => {
         onConsumerLeave(createCanceledError(config));
       });
@@ -151,19 +162,25 @@ export const createDedupeAdapter = ({
         }, timeoutMs);
       }
 
+      const checkMutated = () =>
+        entry.isSharedConfigUnchanged !== undefined && entry.isSharedConfigUnchanged() === false;
+
       void entry.promise.then(
         (response) => {
           if (isCanceled(config)) {
             onConsumerLeave(createCanceledError(config));
             return;
           }
-          settleShared(() =>
-            resolve({
+          const mutated = checkMutated();
+          settle(() => {
+            const forked = {
               ...response,
               data: cloneDeep(response.data),
               config,
-            })
-          );
+            };
+            if (mutated) mutatedSharedResults.add(forked);
+            resolve(forked);
+          });
         },
         (error) => {
           if (isCanceled(config)) {
@@ -184,16 +201,22 @@ export const createDedupeAdapter = ({
             return;
           }
 
-          settleShared(() => reject(forkError(error, config)));
+          const mutated = checkMutated();
+          settle(() => {
+            const forked = forkError(error, config);
+            if (mutated && forked !== null && typeof forked === 'object') {
+              mutatedSharedResults.add(forked);
+            }
+            reject(forked);
+          });
         }
       );
     });
 
-  return (config) => {
+  return (config, context) => {
     const method = (config.method ?? 'get').toLowerCase();
     const enabled =
-      (config as FzkitInterceptedRequestConfigWithState).dedupePolicy?.enabled ??
-      clientDedupeEnabled;
+      (config as FzkitInterceptedRequestConfig).dedupePolicy?.enabled ?? clientDedupeEnabled;
 
     // Axios 在进入底层 adapter 后才根据 auth 写入 Basic 头，不能按缺失的头合并。
     if (
@@ -212,7 +235,7 @@ export const createDedupeAdapter = ({
       return Promise.reject(createCanceledError(config));
     }
 
-    const key = dedupeManager.getKey(config);
+    const key = dedupeManager.getKey(config, context);
     let entry = dedupeManager.getPending<AxiosResponse>(key);
     if (!entry) {
       entry = createSharedEntry(config);

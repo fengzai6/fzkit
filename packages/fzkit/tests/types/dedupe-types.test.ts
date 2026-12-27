@@ -1,7 +1,7 @@
 import axios from 'axios';
 import type { AxiosInstance } from 'axios';
 import { describe, expectTypeOf, it } from 'vitest';
-import { createHttpClient } from '../../src';
+import { createHttpClient } from '../../src/http-client';
 import type {
   FzkitAxiosRequestConfig,
   FzkitInterceptedRequestConfig,

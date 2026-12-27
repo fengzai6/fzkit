@@ -81,6 +81,9 @@
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",
+  "engines": {
+    "node": ">=20"
+  },
   "files": [
     "dist",
     "README.md",
@@ -88,14 +91,15 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsdown",
-    "dev": "tsdown --watch",
+    "build": "tsdown --config-loader native",
+    "dev": "tsdown --config-loader native --watch",
     "test": "vitest run",
     "test:watch": "vitest",
     "type-check": "tsc -p tsconfig.json --noEmit",
-    "lint": "tsc -p tsconfig.json --noEmit",
+    "lint": "oxlint src tests",
     "clean": "rm -rf dist",
     "check:package": "node scripts/check-package.mjs",
+    "check:compat": "node scripts/check-compat.mjs",
     "prepack": "yarn build"
   },
   "peerDependencies": {

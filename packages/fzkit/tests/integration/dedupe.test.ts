@@ -1,7 +1,7 @@
 import { createCredential } from '../../src/session';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { createHttpClient } from '../../src';
+import { createHttpClient } from '../../src/http-client';
 import {
   createRefreshAccessToken,
   createTokenStore,
@@ -597,7 +597,7 @@ describe('createHttpClient / dedupe', () => {
       });
 
       // 首次合并失败；两条链路重试时各准备一个成功响应（若再次合并也只会用第一个）
-      queueCustomHandler(async (config) => {
+      queueCustomHandler(async () => {
         profileAttempts += 1;
         throw { status: 500, data: { message: 'server error' } };
       });

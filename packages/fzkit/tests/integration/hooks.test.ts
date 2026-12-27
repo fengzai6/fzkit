@@ -1,7 +1,7 @@
 import { createCredential } from '../../src/session';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { createHttpClient } from '../../src';
+import { createHttpClient } from '../../src/http-client';
 import { createTokenStore, queueAxiosError, queueResponse } from '../test-utils/http-test-server';
 
 describe('createHttpClient / hooks', () => {
@@ -20,8 +20,9 @@ describe('createHttpClient / hooks', () => {
       expect(onError).toHaveBeenCalledTimes(2);
       for (const result of results) {
         if (result.status !== 'rejected') throw new Error('expected cancellation');
-        expect(axios.isCancel(result.reason)).toBe(true);
-        expect(result.reason).toBeInstanceOf(axios.CanceledError);
+        expect(result.reason).toMatchObject({ name: 'CredentialError', code: 'refresh-failed' });
+        expect(axios.isCancel(result.reason.cause)).toBe(true);
+        expect(result.reason.cause).toBeInstanceOf(axios.CanceledError);
         expect(onError).toHaveBeenCalledWith(result.reason, { type: 'refresh' });
       }
       expect(onError.mock.calls[0][0]).not.toBe(onError.mock.calls[1][0]);
@@ -40,11 +41,20 @@ describe('createHttpClient / hooks', () => {
       const onError = vi.fn();
       const http = createHttpClient({ credential, onError });
       queueAxiosError({ status: 401 });
-      await expect(http.get('/profile')).rejects.toBeInstanceOf(RenewalError);
-      expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(RenewalError), {
-        type: 'refresh',
+      await expect(http.get('/profile')).rejects.toMatchObject({
+        name: 'CredentialError',
+        code: 'refresh-failed',
+        cause: expect.any(RenewalError),
       });
-      expect(onError.mock.calls[0][0].cause).toBe(cause);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          name: 'CredentialError',
+          code: 'refresh-failed',
+          cause: expect.any(RenewalError),
+        }),
+        { type: 'refresh' }
+      );
+      expect(onError.mock.calls[0][0].cause.cause).toBe(cause);
     });
 
     it('共享续期失败保留 Axios 原因并隔离响应数据', async () => {
@@ -62,10 +72,10 @@ describe('createHttpClient / hooks', () => {
       await Promise.allSettled([http.get('/one'), http.get('/two')]);
       expect(onError).toHaveBeenCalledTimes(2);
       const [[first], [second]] = onError.mock.calls;
-      expect(first.cause).toBe(cause);
-      expect(second.cause).toBe(cause);
-      first.response.data.detail.reason = 'changed';
-      expect(second.response.data.detail.reason).toBe('offline');
+      expect(first.cause.cause).toBe(cause);
+      expect(second.cause.cause).toBe(cause);
+      first.cause.response.data.detail.reason = 'changed';
+      expect(second.cause.response.data.detail.reason).toBe('offline');
     });
 
     it('刷新鉴权失败时 onError 只触发一次', async () => {

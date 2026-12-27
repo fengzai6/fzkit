@@ -1,6 +1,5 @@
 import type { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { Credential } from '../../session';
-import type { LEGACY_HTTP_CLIENT_OPTIONS } from '../constants';
 import type { BusinessResponseResult, ErrorContext } from './common';
 import type { AxiosInstance } from 'axios';
 import type { SseOptions, SseSubscription } from '../sse/types';
@@ -38,11 +37,11 @@ export interface DedupePolicy {
 
   /**
    * 自定义合并 key 生成器。
-   * 默认：`method:baseURL:url:stableParams:headersProviderSnapshot:authFingerprint`
+   * 默认：`method:baseURL:url:allowAbsoluteUrls:responseType:responseEncoding:stableParams:headersProviderSnapshot:authFingerprint`
    *
    * 默认实现纳入：
-   * - `headersProvider()` 返回值快照（`config.__dedupeProviderHeaders`，已剔除鉴权 header）
-   * - 鉴权指纹（`config.__dedupeAuthFingerprint`：bare token / `__empty__` / `__none__`）
+   * - `headersProvider()` 返回值快照（已剔除鉴权 header）
+   * - 鉴权指纹：未配置 `credential` 时为 `bare token` / `__empty__` / `__none__`；配置 `credential` 时前置 `<version>:` 或 `explicit:`（如 `0:<token>`、`explicit:<token>`）
    * 不纳入调用方 `config.headers` 原文。
    * params 稳定序列化支持 plain object / array / URLSearchParams / Date / Map / Set；
    * 循环引用会抛错，避免误合并。
@@ -82,9 +81,7 @@ export type AuthReplayPolicy = {
   shouldReplay?: (config: Readonly<AxiosRequestConfig>) => boolean;
 };
 
-export type HttpClientOptions = {
-  [Key in (typeof LEGACY_HTTP_CLIENT_OPTIONS)[number]]?: never;
-} & {
+export interface HttpClientOptions {
   axiosConfig?: AxiosRequestConfig;
   credential?: Credential;
   authReplayPolicy?: AuthReplayPolicy;
@@ -182,11 +179,11 @@ export type HttpClientOptions = {
    *
    * error 类型为 AxiosError | Error：
    * - 请求失败时为 AxiosError，可通过 axios.isAxiosError(error) 收敛访问 response/config
-   * - 刷新失败时可能为 AxiosError 或业务侧抛出的任意 Error
-   * - 登录过期等内部构造的错误为普通 Error
+   * - 内置 `createCredential` 刷新失败时为 `CredentialError`（`code: 'refresh-failed' | 'expired'`，原始异常位于 `.cause`）；自定义 `Credential` 在 `recover()` 中抛出的非状态类错误也会按 `'refresh'` 归类，发送前 `getCredential()` 阶段如需归类为 `'refresh'` 须抛出 `CredentialError('refresh-failed' | 'expired')`
+   * - 已清理、递归刷新等非刷新状态错误归类为 `'request'`
    */
   onError?: (
     error: AxiosError | Error,
     context: ErrorContext
   ) => AxiosError | Error | void | Promise<AxiosError | Error | void>;
-};
+}

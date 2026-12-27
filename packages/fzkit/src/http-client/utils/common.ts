@@ -99,3 +99,36 @@ export const subscribeCancel = (
     }
   };
 };
+
+/**
+ * 等待指定毫秒数；期间收到 signal / cancelToken 取消时立刻清理定时器并 reject。
+ */
+export const waitWithCancel = (
+  delayMs: number,
+  config: InternalAxiosRequestConfig
+): Promise<void> => {
+  if (isCanceled(config)) {
+    return Promise.reject(createCanceledError(config));
+  }
+  const normalized = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
+  if (normalized === 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let cleanup = () => {};
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    }, normalized);
+    cleanup = subscribeCancel(config, () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      reject(createCanceledError(config));
+    });
+  });
+};
