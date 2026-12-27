@@ -256,10 +256,9 @@ const http = createHttpClient({
 补充：
 
 - 鉴权失败（`unauthorizedStatusCode`）优先于通用 `retryPolicy`。通用重试独立生效，开启前需确认网络失败或 5xx 后重复发送的业务风险。
-- dedupe 仅对 GET 生效。带请求体或使用 `responseType: 'stream'` 的 GET 独立发送，避免混用请求体或共享只能消费一次的响应流。
+- dedupe 仅对 GET 生效。带请求体、使用 `responseType: 'stream'` 或自定义参数序列化器的 GET 独立发送；不同响应类型或 URL 解析选项不会共用同一个默认合并键。
 - 请求级可用 `{ dedupePolicy: { enabled: false } }` 覆盖客户端级开关
-- 带请求体的 GET、流式响应及带自定义参数序列化器的查询不参与合并；不同响应类型或 URL 解析选项不会共用同一个默认合并键。
-- 鉴权重放要求查询能可靠核对；带 getter 等无法安全快照的参数不阻止首次请求，但不会透明重放。
+- 鉴权重放与通用重试要求查询能可靠核对；带 getter 等无法安全快照的参数不阻止首次请求，但不会透明重放或重试。
 - 请求级只能覆盖 `enabled`，不能改 `generateKey`
 - dedupe 在 adapter 层生效，覆盖 `http(url)` / `http.get` / `http.request` 等入口
 - 内部 refresh / retry 在失败后 pending 已清理，可正常重放，不会自死锁
@@ -267,7 +266,7 @@ const http = createHttpClient({
 #### dedupe 语义边界
 
 - **合并粒度**：仅 in-flight；请求结束后相同 key 会重新发起
-- **默认 key**：`method + baseURL + url + stableParams + headersProvider 快照 + 鉴权指纹`
+- **默认 key**：`method + baseURL + url + allowAbsoluteUrls + responseType + responseEncoding + stableParams + headersProvider 快照 + 鉴权指纹`
   - `headersProvider` 快照：只纳入 provider 返回值（已剔除鉴权 header），不含调用方 `config.headers`
   - 鉴权指纹区分主会话版本、显式身份和空鉴权头。使用 Axios `auth` 时不合并。
   - 未配置 `headersProvider` 时 provider 段为空

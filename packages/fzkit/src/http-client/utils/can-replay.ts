@@ -11,7 +11,9 @@ import { captureQuery, captureSerializer } from './replay-query';
 const READ_METHODS = ['get', 'head', 'options'];
 
 export function captureReplayGuard(config: InternalAxiosRequestConfig, header: string) {
-  const { data, url, baseURL, allowAbsoluteUrls, params, paramsSerializer } = config;
+  const { auth, data, url, baseURL, allowAbsoluteUrls, params, paramsSerializer } = config;
+  const authUsername = auth?.username;
+  const authPassword = auth?.password;
   const queryUnchanged = captureQuery(params);
   const serializerUnchanged = captureSerializer(paramsSerializer);
   const method = config.method?.toLowerCase();
@@ -19,7 +21,9 @@ export function captureReplayGuard(config: InternalAxiosRequestConfig, header: s
   return () => {
     try {
       return (
-        !config.auth &&
+        config.auth === auth &&
+        config.auth?.username === authUsername &&
+        config.auth?.password === authPassword &&
         config.method?.toLowerCase() === method &&
         config.url === url &&
         config.baseURL === baseURL &&

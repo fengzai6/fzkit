@@ -461,4 +461,36 @@ describe('unified HTTP transport pipeline & session contract', () => {
     expect(response.data).toBe('Bearer new');
     expect(hits).toBe(3);
   });
+
+  it('retries 503 for Basic Auth requests without triggering session recovery', async () => {
+    const refresh = vi.fn(() => 'new');
+    const credential = createCredential({ store: { read: () => 'old' }, refresh });
+    const http = createHttpClient({
+      credential,
+      retryPolicy: { maxRetries: 1, retryDelay: () => 0 },
+    });
+    queueAxiosError({ status: 503 });
+    queueResponse({ status: 200, data: { ok: true } });
+
+    const response = await http.get('/basic', { auth: { username: 'alice', password: 'secret' } });
+    expect(response.data).toEqual({ ok: true });
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('skips shouldRefreshByResponse when request is canceled before dispatch resolves', async () => {
+    const controller = new AbortController();
+    const shouldRefreshByResponse = vi.fn(() => true);
+    const credential = createCredential({ store: { read: () => 'old' }, refresh: () => 'new' });
+    const http = createHttpClient({ credential, shouldRefreshByResponse });
+
+    queueCustomHandler(async () => {
+      controller.abort();
+      return { status: 200, data: JSON.stringify({ code: 40101 }) };
+    });
+
+    await expect(http.get('/orders', { signal: controller.signal })).rejects.toMatchObject({
+      code: 'ERR_CANCELED',
+    });
+    expect(shouldRefreshByResponse).not.toHaveBeenCalled();
+  });
 });

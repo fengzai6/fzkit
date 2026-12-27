@@ -209,10 +209,10 @@ export const createCredential = <T = CredentialToken>(
       if (error !== null && typeof error === 'object' && ownRecursiveErrors.has(error)) {
         throw error;
       }
-      if (options.isExpired?.(error)) return expire(error);
       if (clearing && isCredentialError(error, 'cleared')) {
         throw error;
       }
+      if (options.isExpired?.(error)) return expire(error);
       throw toCredentialError('refresh-failed', 'Credential refresh failed', error);
     }
     assertActive();

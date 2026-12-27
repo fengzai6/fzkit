@@ -37,7 +37,7 @@ export interface DedupePolicy {
 
   /**
    * 自定义合并 key 生成器。
-   * 默认：`method:baseURL:url:stableParams:headersProviderSnapshot:authFingerprint`
+   * 默认：`method:baseURL:url:allowAbsoluteUrls:responseType:responseEncoding:stableParams:headersProviderSnapshot:authFingerprint`
    *
    * 默认实现纳入：
    * - `headersProvider()` 返回值快照（已剔除鉴权 header）

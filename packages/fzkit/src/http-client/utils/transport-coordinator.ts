@@ -51,6 +51,15 @@ const clearTransforms = (
   }
 };
 
+const sameAuth = (
+  left: InternalAxiosRequestConfig['auth'],
+  right: InternalAxiosRequestConfig['auth']
+): boolean => {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return left.username === right.username && left.password === right.password;
+};
+
 const matchesFailureConfig = (
   request: InternalAxiosRequestConfig,
   failure: unknown,
@@ -61,7 +70,7 @@ const matchesFailureConfig = (
   try {
     const failed = failure.config;
     return (
-      !failed.auth === !request.auth &&
+      sameAuth(failed.auth, request.auth) &&
       failed.method?.toLowerCase() === request.method?.toLowerCase() &&
       failed.url === request.url &&
       failed.baseURL === request.baseURL &&
@@ -242,6 +251,8 @@ export async function executeWithTransportCoordinator(
           isHttpUnauthorized = true;
           unauthorizedResponse = response;
         } else if (
+          !isCanceled(request) &&
+          !request.auth &&
           replayableForAuth &&
           attemptUnchanged() &&
           shouldRefreshByResponse?.(response) === true
@@ -261,6 +272,7 @@ export async function executeWithTransportCoordinator(
         if (
           credential &&
           usedSnapshot &&
+          !request.auth &&
           replayableForAuth &&
           attemptUnchanged() &&
           (!hasFailure || matchesFailureConfig(request, failure, headerName, expectedSerializer)) &&
